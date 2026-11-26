@@ -53,8 +53,12 @@ if get_option('plugin-c-api')
 endif
 
 mimalloc = dependency('mimalloc', required : get_option('mimalloc'))
+# mimalloc goes first on the link line. With the Nix libraries linked statically,
+# blake3's pkg-config file names libstdc++ ahead of it, and operator new and delete
+# then bind to libstdc++, which forwards each call to malloc and free
+deps_allocator = []
 if mimalloc.found()
-  deps_private += mimalloc
+  deps_allocator += mimalloc
 endif
 
 subdir('nix-meson-build-support/export-all-symbols')
@@ -218,7 +222,7 @@ endif
 this_exe = executable(
   meson.project_name(),
   sources,
-  dependencies : deps_private_subproject + deps_private + deps_private_no_pkgconfig + deps_plugin_c_apis,
+  dependencies : deps_allocator + deps_private_subproject + deps_private + deps_private_no_pkgconfig + deps_plugin_c_apis,
   include_directories : include_dirs,
   link_args : nix_link_args,
   export_dynamic : get_option('plugin-c-api'),
