@@ -757,6 +757,7 @@ class alignas(16)
 
     template<typename T, typename U>
         requires std::is_pointer_v<T> && std::is_pointer_v<U>
+    [[gnu::always_inline]]
     void getPairOfPointersPayload(T & firstPtrField, U & secondPtrField) const noexcept
     {
         Payload payload = loadPayload();
@@ -800,6 +801,7 @@ protected:
     static bool isAtomic();
 
     /** Get internal type currently occupying the storage. */
+    [[gnu::always_inline]]
     InternalType getInternalType() const noexcept
     {
         Payload payload = loadPayload();
@@ -1183,12 +1185,14 @@ struct Value : public ValueStorage<sizeof(void *)>
 
 private:
     template<InternalType... discriminator>
+    [[gnu::always_inline]]
     bool isa() const noexcept
     {
         return ((getInternalType() == discriminator) || ...);
     }
 
     template<typename T>
+    [[gnu::always_inline]]
     T getStorage() const noexcept
     {
         if (getInternalType() != detail::payloadTypeToInternalType<T>) [[unlikely]]
@@ -1253,6 +1257,7 @@ public:
      * 0, so uninitialized) internal type, return `nThunk`.
      */
     template<bool invalidIsThunk = false>
+    [[gnu::always_inline]]
     inline ValueType type() const
     {
         /* Explicit lookup table. switch() might compile down (and it does at least with GCC 14)
@@ -1446,6 +1451,7 @@ public:
         return isa<tListSmall, tListN>();
     }
 
+    [[gnu::always_inline]]
     ListView listView() const noexcept
     {
         return isa<tListSmall>() ? ListView(getStorage<SmallList>()) : ListView(getStorage<List>());

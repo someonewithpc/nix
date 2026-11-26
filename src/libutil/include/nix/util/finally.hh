@@ -35,6 +35,7 @@ public:
         other.movedFrom = true;
     }
 
+    [[gnu::always_inline]]
     ~Finally() noexcept(false)
     {
         try {

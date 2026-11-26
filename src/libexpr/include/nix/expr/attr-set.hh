@@ -255,35 +255,43 @@ public:
 
     using const_iterator = iterator;
 
+    [[gnu::always_inline]]
     void push_back(const Attr & attr)
     {
         attrs[numAttrs++] = attr;
         numAttrsInChain = numAttrs;
     }
 
+private:
+    [[gnu::always_inline]]
+    const Attr * getInLayer(Symbol name) const noexcept
+    {
+        auto first = attrs;
+        auto last = first + numAttrs;
+        const Attr * i = std::lower_bound(first, last, Attr{name, nullptr});
+        if (i != last && i->name == name)
+            return i;
+        return nullptr;
+    }
+
+    const Attr * getLayered(Symbol name) const noexcept
+    {
+        for (auto layer = this; layer; layer = layer->baseLayer)
+            if (auto attr = layer->getInLayer(name))
+                return attr;
+        return nullptr;
+    }
+
+public:
     /**
      * Get attribute by name or nullptr if no such attribute exists.
      */
+    [[gnu::always_inline]]
     const Attr * get(Symbol name) const noexcept
     {
-        auto getInChunk = [key = Attr{name, nullptr}](const Bindings & chunk) -> const Attr * {
-            auto first = chunk.attrs;
-            auto last = first + chunk.numAttrs;
-            const Attr * i = std::lower_bound(first, last, key);
-            if (i != last && i->name == key.name)
-                return i;
-            return nullptr;
-        };
-
-        const Bindings * currentChunk = this;
-        while (currentChunk) {
-            const Attr * maybeAttr = getInChunk(*currentChunk);
-            if (maybeAttr)
-                return maybeAttr;
-            currentChunk = currentChunk->baseLayer;
-        }
-
-        return nullptr;
+        if (!baseLayer) [[likely]]
+            return getInLayer(name);
+        return getLayered(name);
     }
 
     /**
@@ -459,16 +467,19 @@ public:
     std::reference_wrapper<EvalMemory> mem;
     std::reference_wrapper<SymbolTable> symbols;
 
+    [[gnu::always_inline]]
     void insert(Symbol name, Value * value, PosIdx pos = noPos)
     {
         insert(Attr(name, value, pos));
     }
 
+    [[gnu::always_inline]]
     void insert(const Attr & attr)
     {
         push_back(attr);
     }
 
+    [[gnu::always_inline]]
     void push_back(const Attr & attr)
     {
         assert(bindings->numAttrs < capacity_);
