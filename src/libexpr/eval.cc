@@ -1477,26 +1477,24 @@ void EvalState::eval(Expr * e, Value & v)
 
 inline bool EvalState::evalBool(Env & env, Expr * e, std::string_view errorCtx)
 {
-    PosIdx pos = e->getPos();
     try {
         Value v;
         e->eval(*this, env, v);
         if (v.type() != nBool)
             error<TypeError>(
                 "expected a Boolean but found %1%: %2%", showType(v), ValuePrinter(*this, v, errorPrintOptions))
-                .atPos(pos)
+                .atPos(e->getPos())
                 .withFrame(env, *e)
                 .debugThrow();
         return v.boolean();
-    } catch (Error & e) {
-        e.addTrace(positions[pos], errorCtx);
+    } catch (Error & err) {
+        err.addTrace(positions[e->getPos()], errorCtx);
         throw;
     }
 }
 
 inline void EvalState::evalAttrs(Env & env, Expr * e, Value & v, std::string_view errorCtx)
 {
-    PosIdx pos = e->getPos();
     try {
         e->eval(*this, env, v);
         if (v.type() != nAttrs)
@@ -1504,8 +1502,8 @@ inline void EvalState::evalAttrs(Env & env, Expr * e, Value & v, std::string_vie
                 "expected a set but found %1%: %2%", showType(v), ValuePrinter(*this, v, errorPrintOptions))
                 .withFrame(env, *e)
                 .debugThrow();
-    } catch (Error & e) {
-        e.addTrace(positions[pos], errorCtx);
+    } catch (Error & err) {
+        err.addTrace(positions[e->getPos()], errorCtx);
         throw;
     }
 }
@@ -1837,7 +1835,8 @@ void ExprOpHasAttr::eval(EvalState & state, Env & env, Value & v)
     e->eval(state, env, vTmp, "in the argument of '?'");
 
     for (auto & i : attrPath) {
-        state.forceValue(*vAttrs, getPos());
+        if (vAttrs->isThunk() || vAttrs->isApp() || vAttrs->isFailed())
+            state.forceValue(*vAttrs, getPos());
         const Attr * j;
         auto name = getName(i, state, env);
         if (vAttrs->type() == nAttrs && (j = vAttrs->attrs()->get(name))) {
