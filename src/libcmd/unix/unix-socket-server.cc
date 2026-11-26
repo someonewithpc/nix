@@ -99,6 +99,9 @@ PeerInfo getPeerInfo(Descriptor remote)
     if (options.auxiliaryFd != INVALID_DESCRIPTOR)
         fds.push_back({.fd = options.auxiliaryFd, .events = POLLIN});
 
+    if (options.onListening)
+        options.onListening([&]() { listeningSockets.clear(); });
+
     //  Loop accepting connections.
     while (1) {
         try {

@@ -73,6 +73,13 @@ struct ServeUnixSocketOptions
      */
     std::function<void()> onAuxiliaryFdPollin = nullptr;
 #endif
+
+    /**
+     * Optional callback invoked once the sockets listen, before the first
+     * connection is accepted, with the same `closeListeners` callback the
+     * handler gets.
+     */
+    std::function<void(std::function<void()> closeListeners)> onListening = nullptr;
 };
 
 MakeError(AbortServeSocket, BaseError);
