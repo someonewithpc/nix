@@ -159,6 +159,19 @@ private:
      */
     void queryReferrers(const StorePath & path, StorePathSet & referrers) override;
 
+    using Store::computeFSClosure;
+
+    /**
+     * The generic walk, since paths in the lower store are missing from
+     * the upper DB
+     */
+    void computeFSClosure(
+        const StorePathSet & paths,
+        StorePathSet & out,
+        bool flipDirection = false,
+        bool includeOutputs = false,
+        bool includeDerivers = false) override;
+
     /**
      * Check the lower store and upper DB.
      */

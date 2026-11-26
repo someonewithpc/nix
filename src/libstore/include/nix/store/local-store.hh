@@ -288,6 +288,21 @@ public:
 
     void queryReferrers(const StorePath & path, StorePathSet & referrers) override;
 
+    using Store::computeFSClosure;
+
+    /**
+     * Walks the references in one SQL query when following them forward
+     * with no outputs or derivers into an empty `out`. Falls back to the
+     * generic walk when a start path is invalid, so that the error is the
+     * same
+     */
+    void computeFSClosure(
+        const StorePathSet & paths,
+        StorePathSet & out,
+        bool flipDirection = false,
+        bool includeOutputs = false,
+        bool includeDerivers = false) override;
+
     StorePathSet queryValidDerivers(const StorePath & path) override;
 
     std::map<std::string, std::optional<StorePath>>

@@ -926,6 +926,61 @@ void LocalStore::queryReferrers(const StorePath & path, StorePathSet & referrers
     return retrySQLite<void>([&]() { queryReferrers(*_state->lock(), path, referrers); });
 }
 
+void LocalStore::computeFSClosure(
+    const StorePathSet & startPaths,
+    StorePathSet & out,
+    bool flipDirection,
+    bool includeOutputs,
+    bool includeDerivers)
+{
+    /* The generic walk does not expand paths already in `out` */
+    if (flipDirection || includeOutputs || includeDerivers || startPaths.empty() || !out.empty())
+        return Store::computeFSClosure(startPaths, out, flipDirection, includeOutputs, includeDerivers);
+
+    auto closure = retrySQLite<std::optional<StorePathSet>>([&]() -> std::optional<StorePathSet> {
+        auto state(_state->lock());
+
+        if (startPaths.size() > (size_t) sqlite3_limit(state->db, SQLITE_LIMIT_VARIABLE_NUMBER, -1))
+            return std::nullopt;
+
+        std::string sql = "with recursive closure(id) as (select id from ValidPaths where path in (?";
+        for (size_t i = 1; i < startPaths.size(); ++i)
+            sql += ", ?";
+        sql += ") union select reference from Refs join closure on referrer = closure.id) "
+               "select path from ValidPaths join closure using (id);";
+
+        SQLiteStmt stmt(state->db, sql);
+        auto use(stmt.use());
+        for (auto & path : startPaths)
+            use.apply(printStorePath(path));
+
+        StorePathSet res;
+        while (use.next())
+            res.insert(parseStorePath(use.getStr(0)));
+        return res;
+    });
+
+    if (!closure)
+        return Store::computeFSClosure(startPaths, out, flipDirection, includeOutputs, includeDerivers);
+
+    for (auto & path : startPaths)
+        if (!closure->contains(path))
+            return Store::computeFSClosure(startPaths, out, flipDirection, includeOutputs, includeDerivers);
+
+    /* The generic walk goes through queryPathInfo, which trusts a
+       negative entry in the path info cache over the database */
+    if (pathInfoCache) {
+        auto cache(pathInfoCache->lock());
+        for (auto & path : *closure) {
+            auto res = cache->get(path);
+            if (res && !res->validOnly && res->isKnownNow(settings.getNarInfoDiskCacheSettings()) && !res->didExist())
+                return Store::computeFSClosure(startPaths, out, flipDirection, includeOutputs, includeDerivers);
+        }
+    }
+
+    out.insert(closure->begin(), closure->end());
+}
+
 StorePathSet LocalStore::queryValidDerivers(const StorePath & path)
 {
     return retrySQLite<StorePathSet>([&]() {
