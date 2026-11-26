@@ -101,6 +101,9 @@ void ChrootDerivationBuilder::cleanupBuild(bool force)
                 std::filesystem::rename(chrootPath, p);
         }
 
+    if (autoDelChroot)
+        keepChroot();
+
     autoDelChroot.reset(); /* this runs the destructor */
 }
 

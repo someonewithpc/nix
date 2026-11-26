@@ -13,12 +13,14 @@
 #include "nix/util/file-system-at.hh"
 #include "nix/util/logging.hh"
 #include "nix/util/serialise.hh"
+#include "nix/util/sync.hh"
 #include "linux/fchmodat2-compat.hh"
 
 #include <algorithm>
 #include <string_view>
 #include <cstdint>
 #include <atomic>
+#include <list>
 
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -398,21 +400,26 @@ static void doBind(
 /**
  * doBind for a directory directly under the store, relative to open
  * descriptors of the real and the chroot store directories. That takes 5
- * syscalls where doBind takes 13. Returns false without side effects
- * that doBind would notice when doBind has to handle the path
+ * syscalls where doBind takes 13, or 4 when the stub directory is kept
+ * from an earlier build. Returns false without side effects that doBind
+ * would notice when doBind has to handle the path
  */
 static bool bindStoreDir(
     Descriptor realStoreFd,
     Descriptor chrootStoreFd,
     const std::filesystem::path & name,
     const std::filesystem::path & source,
-    const std::filesystem::path & chrootTarget)
+    const std::filesystem::path & chrootTarget,
+    bool stubExists)
 {
-    if (openTreeUnsupported.test())
-        return false;
-
     struct stat st;
-    if (::fstatat(realStoreFd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == -1 || !S_ISDIR(st.st_mode))
+    bool isDir = ::fstatat(realStoreFd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode);
+
+    /* A fresh chroot has nothing here for doBind to trip over */
+    if (stubExists && !isDir && ::unlinkat(chrootStoreFd, name.c_str(), AT_REMOVEDIR) == -1)
+        throw SysError("removing %s", PathFmt(chrootTarget));
+
+    if (!isDir || openTreeUnsupported.test())
         return false;
 
     AutoCloseFD treeFd = ::open_tree(
@@ -425,7 +432,7 @@ static bool bindStoreDir(
 
     /* As in doBind, let the umask restrict the permissions. An existing
        entry is left to doBind */
-    if (::mkdirat(chrootStoreFd, name.c_str(), 0777) == -1)
+    if (!stubExists && ::mkdirat(chrootStoreFd, name.c_str(), 0777) == -1)
         return false;
 
     debug("bind mounting %1% to %2%", PathFmt(source), PathFmt(chrootTarget));
@@ -434,6 +441,23 @@ static bool bindStoreDir(
         throw SysError("bind mount from %1% to %2% failed", PathFmt(source), PathFmt(chrootTarget));
 
     return true;
+}
+
+/**
+ * The name of a sandbox path that is a store object bound from the real
+ * store under the same name, as the chroot's store directory holds it
+ */
+static std::optional<std::string> storeStubName(
+    const std::filesystem::path & target,
+    const ChrootPath & chrootPath,
+    const std::filesystem::path & storeDir,
+    const std::filesystem::path & realStoreDir)
+{
+    auto name = target.filename();
+    if (name.empty() || name == "." || name == ".." || target.parent_path() != storeDir
+        || chrootPath.source.parent_path() != realStoreDir || chrootPath.source.filename() != name)
+        return std::nullopt;
+    return name.native();
 }
 
 /**
@@ -554,9 +578,210 @@ void ChrootLinuxDerivationBuilder::prepareUser()
     UnixDerivationBuilderImpl::prepareUser();
 }
 
+namespace {
+
+/**
+ * A chroot directory left by a finished build of this process, holding
+ * only `stubs`: the empty directories its store had for store paths
+ */
+struct SpareStubs
+{
+    std::filesystem::path chrootParentDir;
+    std::filesystem::path realStoreDir;
+    boost::unordered_flat_set<std::string> names;
+    pid_t pid;
+};
+
+struct SpareStubsPool
+{
+    /* A system rebuild runs builds side by side, and their closures
+       overlap most with those of builds a few steps back */
+    static constexpr size_t maxSpares = 4;
+
+    Sync<std::list<SpareStubs>> spares;
+
+    ~SpareStubsPool()
+    {
+        for (auto & spare : *spares.lock())
+            if (spare.pid == getpid())
+                try {
+                    deletePath(spare.chrootParentDir);
+                } catch (...) {
+                    ignoreExceptionInDestructor();
+                }
+    }
+};
+
+SpareStubsPool spareStubsPool;
+
+} // namespace
+
+bool ChrootLinuxDerivationBuilder::canReuseStubs()
+{
+    /* Without a build user, or with a range of them, the builder owns
+       the chroot's store directory or may unmount what covers the stubs */
+    return buildUser && buildUser->getUIDCount() == 1;
+}
+
+void ChrootLinuxDerivationBuilder::reuseStubs()
+{
+    std::filesystem::path storeDir = store->storeDir;
+    auto realStoreDir = store->getRealStoreDir();
+
+    for (auto & [target, chrootPath] : pathsInChroot)
+        if (!chrootPath.optional)
+            if (auto name = storeStubName(target, chrootPath, storeDir, realStoreDir))
+                storeStubNames.insert(std::move(*name));
+
+    /* Reusing a spare costs a mkdir for each name it lacks and an rmdir
+       for each one it has too many. A fresh chroot costs a mkdir per name
+       now and an rmdir per name at the end */
+    std::optional<SpareStubs> spare;
+    {
+        auto spares(spareStubsPool.spares.lock());
+        auto best = spares->end();
+        size_t bestCost = storeStubNames.size();
+        for (auto i = spares->begin(); i != spares->end(); ++i) {
+            if (i->realStoreDir != realStoreDir || i->pid != getpid())
+                continue;
+            size_t common = 0;
+            for (auto & name : storeStubNames)
+                common += i->names.contains(name);
+            size_t cost = (i->names.size() - common) + (storeStubNames.size() - common);
+            if (cost < bestCost) {
+                best = i;
+                bestCost = cost;
+            }
+        }
+        if (best == spares->end())
+            return;
+        spare = std::move(*best);
+        spares->erase(best);
+    }
+
+    auto chrootStoreDir = chrootRootDir / storeDir.relative_path();
+    auto stubsDir = chrootRootDir.parent_path() / "stubs";
+
+    try {
+        std::filesystem::rename(spare->chrootParentDir / "stubs", stubsDir);
+        deletePath(spare->chrootParentDir);
+    } catch (...) {
+        ignoreExceptionExceptInterrupt(lvlDebug);
+        for (auto & dir : {spare->chrootParentDir, stubsDir})
+            try {
+                deletePath(dir);
+            } catch (...) {
+                ignoreExceptionExceptInterrupt(lvlDebug);
+            }
+        return;
+    }
+
+    AutoDelete delStubs(stubsDir);
+
+    AutoCloseFD stubsFd = ::open(stubsDir.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (!stubsFd)
+        return;
+
+    boost::unordered_flat_set<std::string> reused;
+    for (auto & name : spare->names)
+        if (!storeStubNames.contains(name)) {
+            if (::unlinkat(stubsFd.get(), name.c_str(), AT_REMOVEDIR) == -1)
+                return;
+        } else
+            reused.insert(name);
+
+    /* Swap the stubs in for the empty store directory that the pre-build
+       hook saw. If the hook put something there, keep its version */
+    if (renameat2(AT_FDCWD, stubsDir.c_str(), AT_FDCWD, chrootStoreDir.c_str(), RENAME_EXCHANGE) == -1)
+        return;
+    if (::rmdir(stubsDir.c_str()) == -1) {
+        if (renameat2(AT_FDCWD, stubsDir.c_str(), AT_FDCWD, chrootStoreDir.c_str(), RENAME_EXCHANGE) == -1)
+            throw SysError("restoring %s", PathFmt(chrootStoreDir));
+        return;
+    }
+    delStubs.cancel();
+
+    /* What setupBuildChroot does to a fresh store directory */
+    chmod(chrootStoreDir, 01775);
+    if (buildUser)
+        chown(chrootStoreDir, 0, buildUser->getGID());
+    if (::utimensat(AT_FDCWD, chrootStoreDir.c_str(), nullptr, AT_SYMLINK_NOFOLLOW) == -1)
+        throw SysError("changing write time of %s", PathFmt(chrootStoreDir));
+
+    reusedStubs = std::move(reused);
+}
+
+void ChrootLinuxDerivationBuilder::keepChroot()
+{
+    if (storeStubNames.empty())
+        return;
+
+    auto chrootParentDir = chrootRootDir.parent_path();
+    auto chrootStoreDir = chrootRootDir / std::filesystem::path(store->storeDir).relative_path();
+    auto sparePath = chrootParentDir;
+    sparePath += ".spare";
+
+    /* Keep the directories made for store paths. Everything else in the
+       store, from the builder or the stubs of files and symlinks, goes */
+    boost::unordered_flat_set<std::string> kept;
+    try {
+        std::vector<std::string> junk;
+        {
+            AutoCloseDir dir(opendir(chrootStoreDir.c_str()));
+            if (!dir)
+                return;
+            struct dirent * dirent;
+            while (errno = 0, dirent = readdir(dir.get())) {
+                std::string_view name = dirent->d_name;
+                if (name == "." || name == "..")
+                    continue;
+                if (dirent->d_type == DT_DIR && storeStubNames.contains(std::string(name)))
+                    kept.emplace(name);
+                else
+                    junk.emplace_back(name);
+            }
+            if (errno)
+                return;
+        }
+        for (auto & name : junk)
+            deletePath(chrootStoreDir / name);
+
+        std::filesystem::rename(chrootStoreDir, chrootParentDir / "stubs");
+        deletePath(chrootRootDir);
+        /* Out of the way of the next build of this derivation. The hash
+           part keeps it a temporary root of this process for the GC */
+        std::filesystem::rename(chrootParentDir, sparePath);
+    } catch (...) {
+        ignoreExceptionExceptInterrupt(lvlDebug);
+        return;
+    }
+
+    autoDelChroot->cancel();
+
+    std::optional<SpareStubs> evicted;
+    {
+        auto spares(spareStubsPool.spares.lock());
+        spares->push_back(SpareStubs{
+            .chrootParentDir = sparePath,
+            .realStoreDir = store->getRealStoreDir(),
+            .names = std::move(kept),
+            .pid = getpid(),
+        });
+        if (spares->size() > SpareStubsPool::maxSpares) {
+            evicted = std::move(spares->front());
+            spares->pop_front();
+        }
+    }
+    if (evicted)
+        deletePath(evicted->chrootParentDir);
+}
+
 void ChrootLinuxDerivationBuilder::prepareSandbox()
 {
     ChrootDerivationBuilder::prepareSandbox();
+
+    if (canReuseStubs())
+        reuseStubs();
 
     if (cgroup) {
         if (mkdir(cgroup->c_str(), 0755) != 0)
@@ -889,18 +1114,17 @@ void ChrootLinuxDerivationBuilder::enterChroot()
     for (auto & i : pathsInChroot) {
         if (i.second.source == "/proc")
             continue; // backwards compatibility
-        if (chrootStoreFd) {
-            auto name = i.first.filename();
-            if (!name.empty() && name != "." && name != ".." && i.first.parent_path() == storeDir
-                && i.second.source.parent_path() == realStoreDir && i.second.source.filename() == name
+        if (chrootStoreFd)
+            if (auto name = storeStubName(i.first, i.second, storeDir, realStoreDir);
+                name
                 && bindStoreDir(
                     realStoreFd.get(),
                     chrootStoreFd.get(),
-                    name,
+                    *name,
                     i.second.source,
-                    chrootRootDir / i.first.relative_path()))
+                    chrootRootDir / i.first.relative_path(),
+                    reusedStubs.contains(*name)))
                 continue;
-        }
 #if HAVE_EMBEDDED_SANDBOX_SHELL
         if (i.second.source == "__embedded_sandbox_shell__") {
             static constexpr unsigned char sh[] = {

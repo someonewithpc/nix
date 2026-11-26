@@ -49,6 +49,13 @@ public:
 
     void cleanupBuild(bool force) override;
 
+    /**
+     * Called by `cleanupBuild` once the outputs are out of the chroot and
+     * before it is deleted. May take the chroot over by cancelling
+     * `autoDelChroot`
+     */
+    virtual void keepChroot() {}
+
     std::pair<std::filesystem::path, std::filesystem::path> addDependencyPrep(const StorePath & path);
 };
 
