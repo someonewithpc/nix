@@ -5,8 +5,11 @@
 #include <set>
 #include <functional>
 #include <memory>
+#include <condition_variable>
+#include <exception>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "nix/store/store-api.hh"
 #include "nix/store/submit-store.hh"
@@ -306,6 +309,20 @@ private:
          * A batch taken out of `drvs` is being written.
          */
         bool flushing = false;
+
+        /**
+         * What the writer thread's last flush threw, for the next flush
+         * to rethrow
+         */
+        std::exception_ptr writerError;
+
+        /**
+         * The activity of the last thread that queued a write, for the
+         * writer thread to log under
+         */
+        ActivityId activity = 0;
+
+        bool stopWriter = false;
     };
 
     /**
@@ -322,6 +339,19 @@ private:
     std::atomic_bool havePendingDerivations{false};
 
     std::mutex flushDerivationsMutex;
+
+    /**
+     * Flushes the queue once it holds `writerBatch` entries, so that the
+     * daemon's work overlaps with evaluation. It has a connection of its
+     * own on top of `max-connections`
+     */
+    std::thread derivationWriter;
+
+    std::condition_variable derivationWriterWake;
+
+    static constexpr size_t writerBatch = 512;
+
+    void runDerivationWriter();
 
     /**
      * Track all active connection file descriptors (both idle and in-use).

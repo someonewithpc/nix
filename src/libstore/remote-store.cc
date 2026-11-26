@@ -94,11 +94,56 @@ struct RemoteStore::ConnectionAhead
     }
 };
 
+/* Set on the writer thread when the store it writes for is destroyed
+   there, as it lets go of the last reference */
+static thread_local bool writerStoreGone = false;
+
 RemoteStore::~RemoteStore()
 {
+    if (derivationWriter.joinable()) {
+        pendingDerivations.lock()->stopWriter = true;
+        derivationWriterWake.notify_all();
+        if (derivationWriter.get_id() == std::this_thread::get_id()) {
+            writerStoreGone = true;
+            derivationWriter.detach();
+        } else
+            derivationWriter.join();
+    }
     /* Wait for the handshake rather than cut it off, which the daemon
        would log as an error */
     auto ahead = std::move(*connectionAhead.lock());
+}
+
+void RemoteStore::runDerivationWriter()
+{
+    while (true) {
+        ActivityId activity;
+        {
+            auto pending(pendingDerivations.lock());
+            pending.wait(derivationWriterWake, [&] {
+                return pending->stopWriter || (pending->drvs.size() >= writerBatch && !pending->writerError);
+            });
+            if (pending->stopWriter)
+                return;
+            activity = pending->activity;
+        }
+        /* Keeps the store alive while its connections are in use */
+        auto self = weak_from_this().lock();
+        if (!self)
+            return;
+        setCurActivity(activity);
+        try {
+            flushDerivationWrites();
+        } catch (...) {
+            auto pending(pendingDerivations.lock());
+            if (!pending->writerError)
+                pending->writerError = std::current_exception();
+            havePendingDerivations = true;
+        }
+        self.reset();
+        if (writerStoreGone)
+            return;
+    }
 }
 
 void RemoteStore::anchor() {}
@@ -287,7 +332,15 @@ void RemoteStore::queueWrite(PendingDerivation && drv)
             return;
         pending->bytes += drv.contents.size();
         pending->drvs.push_back(std::move(drv));
+        pending->activity = getCurActivity();
         havePendingDerivations = true;
+        if (pending->drvs.size() >= writerBatch && !pending->flushing && !pending->writerError) {
+            if (!derivationWriter.joinable()) {
+                connections->incCapacity();
+                derivationWriter = std::thread([this] { runDerivationWriter(); });
+            }
+            derivationWriterWake.notify_one();
+        }
         if (pending->drvs.size() < 4096 && pending->bytes < 32 * 1024 * 1024)
             return;
     }
@@ -513,14 +566,22 @@ void RemoteStore::flushDerivationWrites()
     PendingDerivations batch;
     {
         auto pending(pendingDerivations.lock());
-        std::swap(batch, *pending);
+        if (auto e = std::exchange(pending->writerError, nullptr)) {
+            flushing = nullptr;
+            std::rethrow_exception(e);
+        }
+        batch.drvs = std::move(pending->drvs);
+        batch.paths = std::move(pending->paths);
+        pending->drvs.clear();
+        pending->paths.clear();
+        pending->bytes = 0;
         pending->flushing = true;
     }
     Finally done([&] {
         flushing = nullptr;
         auto pending(pendingDerivations.lock());
         pending->flushing = false;
-        if (pending->drvs.empty())
+        if (pending->drvs.empty() && !pending->writerError)
             havePendingDerivations = false;
     });
 

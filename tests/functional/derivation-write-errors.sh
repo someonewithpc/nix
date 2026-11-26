@@ -63,6 +63,12 @@ expectWriteError nix eval --impure --raw --expr "\"\${$TEST_ROOT/write-error-src
 expectWriteError nix-instantiate --eval --read-write-mode --expr "builtins.seq ($(drvExpr g)).drvPath (throw \"later\")"
 expectWriteError nix eval --expr "builtins.seq ($(drvExpr h)).drvPath (throw \"later\")"
 
+# Enough writes for the writer thread to take a batch while evaluation
+# goes on
+manyDrvs="builtins.genList (i: (derivation { name = \"write-error-many-\${toString i}\"; builder = \"/bin/sh\"; system = \"x\"; }).drvPath) 600"
+expectWriteError nix eval --json --expr "$manyDrvs"
+expectWriteError nix eval --expr "builtins.seq (builtins.deepSeq ($manyDrvs) null) (throw \"later\")"
+
 # A legacy command that builds what it evaluated
 echo "[ ($(drvExpr i)) ]" > "$TEST_ROOT/write-error-env.nix"
 expectWriteError nix-env -p "$TEST_ROOT/write-error-profile" -f "$TEST_ROOT/write-error-env.nix" -i write-error-i
