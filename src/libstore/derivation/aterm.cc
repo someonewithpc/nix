@@ -16,8 +16,13 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <optional>
 #include <ranges>
+
+#if defined(__SSE2__)
+#  include <emmintrin.h>
+#endif
 
 namespace nix {
 
@@ -563,26 +568,45 @@ Full parse(
  */
 static void printString(std::string & res, std::string_view s)
 {
-    res += '"';
-    static constexpr auto chunkSize = 1024;
-    std::array<char, 2 * chunkSize + 2> buffer;
-    while (!s.empty()) {
-        auto chunk = s.substr(0, /*n=*/chunkSize);
-        s.remove_prefix(chunk.size());
-        char * buf = buffer.data();
-        char * p = buf;
-        for (auto c : chunk) {
-            auto escape = unescapes.lookup(c);
-            if (escape.has_value()) {
-                *p++ = '\\';
-                *p++ = escape.value();
-            } else {
-                *p++ = c;
+    size_t start = res.size();
+    /* Room for every byte escaped, so that whole blocks can be stored */
+    res.resize_and_overwrite(start + 2 * s.size() + 2, [&](char * buf, size_t) {
+        char * out = buf + start;
+        const char * in = s.data();
+        const char * end = in + s.size();
+        *out++ = '"';
+#if defined(__SSE2__)
+        const __m128i quote = _mm_set1_epi8('"'), backslash = _mm_set1_epi8('\\'), nl = _mm_set1_epi8('\n'),
+                      cr = _mm_set1_epi8('\r'), tab = _mm_set1_epi8('\t');
+        while (end - in >= 16) {
+            __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in));
+            __m128i m = _mm_or_si128(
+                _mm_or_si128(_mm_cmpeq_epi8(v, quote), _mm_cmpeq_epi8(v, backslash)),
+                _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, nl), _mm_cmpeq_epi8(v, cr)), _mm_cmpeq_epi8(v, tab)));
+            unsigned mask = _mm_movemask_epi8(m);
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(out), v);
+            if (!mask) {
+                in += 16;
+                out += 16;
+                continue;
             }
+            unsigned n = std::countr_zero(mask);
+            in += n;
+            out += n;
+            *out++ = '\\';
+            *out++ = *unescapes.lookup(*in++);
         }
-        res.append(buf, p - buf);
-    }
-    res += '"';
+#endif
+        for (; in < end; ++in) {
+            if (auto escape = unescapes.lookup(*in)) {
+                *out++ = '\\';
+                *out++ = *escape;
+            } else
+                *out++ = *in;
+        }
+        *out++ = '"';
+        return size_t(out - buf);
+    });
 }
 
 static void printUnquotedString(std::string & res, std::string_view s)

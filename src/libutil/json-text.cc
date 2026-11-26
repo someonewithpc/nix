@@ -1,7 +1,12 @@
 #include "nix/util/json-text.hh"
 #include "nix/util/error.hh"
 
+#include <bit>
 #include <charconv>
+
+#if defined(__SSE2__)
+#  include <emmintrin.h>
+#endif
 
 namespace nix {
 
@@ -35,6 +40,27 @@ static size_t utf8SequenceLength(std::string_view s)
     return 0;
 }
 
+/**
+ * How many bytes at the start of `p` are ASCII and need no escape,
+ * scanning whole 16-byte blocks only
+ */
+static size_t plainPrefix(const char * p, size_t len)
+{
+    size_t i = 0;
+#if defined(__SSE2__)
+    const __m128i quote = _mm_set1_epi8('"'), backslash = _mm_set1_epi8('\\'), space = _mm_set1_epi8(0x20);
+    for (; len - i >= 16; i += 16) {
+        __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p + i));
+        /* Signed, so that bytes from 0x80 up count as below 0x20 */
+        __m128i m = _mm_or_si128(
+            _mm_cmplt_epi8(v, space), _mm_or_si128(_mm_cmpeq_epi8(v, quote), _mm_cmpeq_epi8(v, backslash)));
+        if (unsigned mask = _mm_movemask_epi8(m))
+            return i + std::countr_zero(mask);
+    }
+#endif
+    return i;
+}
+
 void JSONTextWriter::escape(std::string_view s)
 {
     static constexpr char hex[] = "0123456789abcdef";
@@ -42,6 +68,11 @@ void JSONTextWriter::escape(std::string_view s)
     size_t i = 0, run = 0;
     auto flush = [&] { out.append(s.data() + run, i - run); };
     while (i < s.size()) {
+        if (s.size() - i >= 16) {
+            i += plainPrefix(s.data() + i, s.size() - i);
+            if (i == s.size())
+                break;
+        }
         auto c = static_cast<unsigned char>(s[i]);
         if (c >= 0x20 && c != '"' && c != '\\' && c < 0x80) {
             ++i;
