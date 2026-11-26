@@ -155,7 +155,8 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
 
     /* When every output is input-addressed and was built at its final
        path, nothing below rewrites or moves an output. Then the dump that
-       scans for references also gives the NAR hash. */
+       scans for references also gives the NAR hash, and the first
+       canonicalisation is the last. */
     bool inPlace = outputRewrites.empty() && std::ranges::all_of(drv.outputs, [&](const auto & output) {
         auto * ia = std::get_if<DerivationOutput::InputAddressed>(&output.second.raw);
         auto scratchPath = get(scratchOutputs, output.first);
@@ -533,15 +534,16 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
 
         /* FIXME: set proper permissions in restorePath() so
             we don't have to do another traversal. */
-        canonicalisePathMetaData(
-            actualPath,
-            {
+        if (!inPlace)
+            canonicalisePathMetaData(
+                actualPath,
+                {
 #ifndef _WIN32
-                // builder UIDs are already dealt with
-                .uidRange = std::nullopt,
+                    // builder UIDs are already dealt with
+                    .uidRange = std::nullopt,
 #endif
-                NIX_WHEN_SUPPORT_ACLS(localSettings.ignoredAcls)},
-            inodesSeen);
+                    NIX_WHEN_SUPPORT_ACLS(localSettings.ignoredAcls)},
+                inodesSeen);
 
         /* Calculate where we'll move the output files. In the checking case we
            will leave leave them where they are, for now, rather than move to
