@@ -188,10 +188,10 @@ public:
             current = best;
         }
 
-        explicit iterator(const Bindings & attrs) noexcept
+        explicit iterator(const Bindings & attrs, bool withBottom = true) noexcept
         {
             if (!attrs.baseLayer) [[likely]] {
-                if (attrs.numAttrs != 0) {
+                if (withBottom && attrs.numAttrs != 0) {
                     current = attrs.attrs;
                     rangeEnd = attrs.attrs + attrs.numAttrs;
                 }
@@ -199,7 +199,7 @@ public:
             }
 
             for (const Bindings * layer = &attrs; layer; layer = layer->baseLayer)
-                if (layer->numAttrs != 0)
+                if (layer->numAttrs != 0 && (withBottom || layer->baseLayer))
                     cursors[numCursors++] = {layer->attrs, layer->attrs + layer->numAttrs};
 
             pickSmallest();
@@ -318,6 +318,38 @@ public:
     const_iterator end() const
     {
         return const_iterator();
+    }
+
+    /**
+     * The layer at the bottom of the chain, which is the whole set when
+     * there is one layer
+     */
+    std::span<const Attr> bottomLayer() const noexcept
+    {
+        auto layer = this;
+        while (layer->baseLayer)
+            layer = layer->baseLayer;
+        return {layer->attrs, layer->numAttrs};
+    }
+
+    /**
+     * Number of attributes in the layers above the bottom one, counting
+     * names that more than one of them has once per layer
+     */
+    size_type upperLayersSize() const noexcept
+    {
+        size_type n = 0;
+        for (auto layer = this; layer->baseLayer; layer = layer->baseLayer)
+            n += layer->numAttrs;
+        return n;
+    }
+
+    /**
+     * Walks the layers above the bottom one as the set shows them
+     */
+    const_iterator beginUpperLayers() const
+    {
+        return const_iterator(*this, false);
     }
 
     /**
@@ -485,6 +517,21 @@ public:
         assert(bindings->numAttrs < capacity_);
         bindings->push_back(attr);
     }
+
+    void append(std::span<const Attr> attrs)
+    {
+        if (attrs.empty())
+            return;
+        assert(bindings->numAttrs + attrs.size() <= capacity_);
+        std::ranges::copy(attrs, bindings->attrs + bindings->numAttrs);
+        bindings->numAttrs += attrs.size();
+        bindings->numAttrsInChain = bindings->numAttrs;
+    }
+
+    /**
+     * Adds the attributes of `b1 // b2` in order. Needs room for both sets
+     */
+    void insertUpdate(const Bindings & b1, const Bindings & b2);
 
     /**
      * "Layer" the newly constructured Bindings on top of another attribute set.

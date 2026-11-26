@@ -2311,35 +2311,7 @@ void ExprOpUpdate::eval(EvalState & state, Value & v, Value & v1, Value & v2)
     }
 
     auto attrs = state.buildBindings(bindings1.size() + bindings2.size());
-
-    /* Merge the sets, preferring values from the second set.  Make
-       sure to keep the resulting vector in sorted order. */
-    withRange(bindings1, [&](const auto & r1) {
-        withRange(bindings2, [&](const auto & r2) {
-            auto i = r1.begin(), end1 = r1.end();
-            auto j = r2.begin(), end2 = r2.end();
-
-            while (i != end1 && j != end2) {
-                if (i->name == j->name) {
-                    attrs.insert(*j);
-                    ++i;
-                    ++j;
-                } else if (i->name < j->name) {
-                    attrs.insert(*i);
-                    ++i;
-                } else {
-                    attrs.insert(*j);
-                    ++j;
-                }
-            }
-
-            for (; i != end1; ++i)
-                attrs.insert(*i);
-
-            for (; j != end2; ++j)
-                attrs.insert(*j);
-        });
-    });
+    attrs.insertUpdate(bindings1, bindings2);
 
     v.mkAttrs(attrs.alreadySorted());
 
