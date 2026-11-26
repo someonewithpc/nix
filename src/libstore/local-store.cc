@@ -18,6 +18,8 @@
 #include "nix/store/keys.hh"
 #include "nix/util/users.hh"
 #include "nix/store/store-registration.hh"
+#include "nix/store/derivation/masked.hh"
+#include "drv-hash-memo.hh"
 
 #include <algorithm>
 #include <cstring>
@@ -348,6 +350,9 @@ LocalStore::LocalStore(ref<const Config> config)
         // upgrading the schema while we're using the store
         lockFile(globalLock.get(), ltRead, true);
     }
+
+    if (!config->readOnly)
+        drvHashMemo = std::make_shared<DrvHashMemo>(*this, dbDir / "drv-hashes.sqlite");
 
     /* Prepare SQL statements. */
     state->stmts->RegisterValidPath.create(
@@ -995,6 +1000,10 @@ void LocalStore::registerValidPaths(const ValidPathInfos & infos)
 
     return retrySQLite<void>([&]() {
         auto state(_state->lock());
+
+        std::optional<derivation::masked::PersistentHashes::Scope> drvHashScope;
+        if (drvHashMemo)
+            drvHashScope.emplace(*drvHashMemo);
 
         SQLiteTxn txn(state->db);
         StorePathSet paths;

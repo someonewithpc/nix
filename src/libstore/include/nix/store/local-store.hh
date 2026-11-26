@@ -179,6 +179,8 @@ public:
 
 MakeError(PathInUse, Error);
 
+struct DrvHashMemo;
+
 class LocalStore : public virtual IndirectRootStore, public virtual GcStore
 {
     void anchor() override;
@@ -236,6 +238,12 @@ private:
      * between immutable and mutable fields.
      */
     ref<Sync<State>> _state;
+
+    /**
+     * Masked hashes of derivations on disk, for `checkInvariants`.
+     * Null for a read-only store.
+     */
+    std::shared_ptr<DrvHashMemo> drvHashMemo;
 
 public:
 

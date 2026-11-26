@@ -17,6 +17,28 @@ namespace derivation::masked {
 
 Hashes hashes;
 
+static thread_local PersistentHashes * persistentHashes = nullptr;
+
+PersistentHashes::Scope::Scope(PersistentHashes & memo)
+    : outer(persistentHashes)
+    , own(outer == &memo ? nullptr : &memo)
+    , uncaught(std::uncaught_exceptions())
+{
+    if (own)
+        persistentHashes = own;
+}
+
+PersistentHashes::Scope::~Scope()
+{
+    if (!own)
+        return;
+    persistentHashes = outer;
+    if (std::uncaught_exceptions() > uncaught)
+        own->discard();
+    else
+        own->flush();
+}
+
 /* pathMaskedHash and hashInput are mutually recursive
  */
 
@@ -30,10 +52,26 @@ pathMaskedHash(const StoreDirConfig & store, ReadDerivation & readDerivation, co
     if (hashes.cvisit(drvPath, [&hash](const auto & kv) { hash.emplace(kv.second); })) {
         return *hash;
     }
-    auto h = hashInput(store, readDerivation, readDerivation(drvPath));
+
+    auto persistent = persistentHashes;
+    if (persistent)
+        if (auto h = persistent->get(drvPath)) {
+            hashes.insert_or_assign(drvPath, *h);
+            return *h;
+        }
+
+    auto drv = readDerivation(drvPath);
+    auto h = hashInput(store, readDerivation, drv);
 
     // Cache it
     hashes.insert_or_assign(drvPath, h);
+
+    /* A derivation whose file does not match its path, such as a stray
+       file or a path registered without a content address, could later
+       be replaced by different text at the same path. */
+    if (persistent && computeStorePath(store, drv) == drvPath)
+        persistent->put(drvPath, h);
+
     return h;
 }
 

@@ -87,6 +87,7 @@ suites = [
       'derivation-advanced-attributes.sh',
       'derivation-json.sh',
       'derivation-write-errors.sh',
+      'drv-hash-memo.sh',
       'dump-db.sh',
       'eval-store.sh',
       'eval.sh',

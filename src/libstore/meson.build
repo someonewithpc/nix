@@ -297,6 +297,7 @@ sources = files(
   'derivation/output.cc',
   'derivation/resolution.cc',
   'derivations.cc',
+  'drv-hash-memo.cc',
   'derived-path-map.cc',
   'derived-path.cc',
   'downstream-placeholder.cc',

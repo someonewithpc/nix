@@ -145,6 +145,57 @@ typedef boost::concurrent_flat_map<StorePath, MaskedHash, HashFct> Hashes;
 extern Hashes hashes;
 
 /**
+ * Masked hashes kept outside the process, such as on disk next to a
+ * store's database. While a `PersistentHashes::Scope` is alive on a
+ * thread, `hashInput` on that thread looks input derivations up here
+ * after `hashes`, and offers what it computes.
+ *
+ * `put` is only given derivations whose path is the content address of
+ * their text, so the hash is a function of the path.
+ */
+struct PersistentHashes
+{
+    virtual ~PersistentHashes() = default;
+
+    /**
+     * A failure is a miss.
+     */
+    virtual std::optional<MaskedHash> get(const StorePath & drvPath) noexcept = 0;
+
+    /**
+     * May be kept until `flush`.
+     */
+    virtual void put(const StorePath & drvPath, const MaskedHash & hash) noexcept = 0;
+
+    /**
+     * Write what `put` kept. A failure loses it.
+     */
+    virtual void flush() noexcept = 0;
+
+    /**
+     * Drop what `put` kept.
+     */
+    virtual void discard() noexcept = 0;
+
+    /**
+     * Flushes when it ends normally, discards when an exception ends it.
+     * A scope inside one for the same object does nothing.
+     */
+    class Scope
+    {
+        PersistentHashes * outer;
+        PersistentHashes * own;
+        int uncaught;
+
+    public:
+        Scope(PersistentHashes & memo);
+        ~Scope();
+        Scope(const Scope &) = delete;
+        Scope & operator=(const Scope &) = delete;
+    };
+};
+
+/**
  * Returns hashes with the details of fixed-output subderivations
  * expunged.
  *
