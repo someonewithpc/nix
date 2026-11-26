@@ -543,6 +543,7 @@ EvalState::EvalState(
     , debugStop(false)
     , trylevel(0)
     , importResolutionCache(make_ref<decltype(importResolutionCache)::element_type>())
+    , copiedPaths(make_ref<decltype(copiedPaths)::element_type>())
     , fileEvalCache(make_ref<decltype(fileEvalCache)::element_type>())
     , positionToDocComment(make_ref<decltype(positionToDocComment)::element_type>())
     , lookupPathResolved(make_ref<decltype(lookupPathResolved)::element_type>())
@@ -1460,6 +1461,7 @@ void EvalState::evalFile(const SourcePath & path, Value & v, bool mustBeTrivial)
 void EvalState::resetFileCache()
 {
     importResolutionCache->clear();
+    copiedPaths->clear();
     fileEvalCache->clear();
     inputCache->clear();
     lookupPathResolved->clear();
@@ -2909,6 +2911,16 @@ BackedStringView EvalState::coerceToString(
 
 StorePath EvalState::copyPathToStore(NixStringContext & context, const SourcePath & path)
 {
+    /* `srcToStore` keeps the copy of a resolved path for the whole
+       process, and `rootFS` caches the lstat results that resolve its
+       symlinks, so the answer can be reused until resetFileCache().
+       Failures are not kept. */
+    auto key = std::pair{path, settings.isReadOnly()};
+    if (auto dstPath = getConcurrent(*copiedPaths, key)) {
+        context.insert(NixStringContextElem::Opaque{.path = *dstPath});
+        return std::move(*dstPath);
+    }
+
     if (nix::isDerivation(path.path.abs()))
         error<EvalError>("file names are not allowed to end in '%1%'", drvExtension).debugThrow();
 
@@ -2922,6 +2934,7 @@ StorePath EvalState::copyPathToStore(NixStringContext & context, const SourcePat
         nullptr,
         repair);
     allowPath(dstPath);
+    copiedPaths->emplace(std::move(key), dstPath);
 
     context.insert(NixStringContextElem::Opaque{.path = dstPath});
     return dstPath;

@@ -537,6 +537,12 @@ private:
         fileEvalCache;
 
     /**
+     * What `copyPathToStore()` returned for a path, with and without
+     * read-only mode.
+     */
+    const ref<boost::concurrent_flat_map<std::pair<SourcePath, bool>, StorePath>> copiedPaths;
+
+    /**
      * Associate source positions of certain AST nodes with their preceding doc comment, if they have one.
      * Grouped by file.
      */
