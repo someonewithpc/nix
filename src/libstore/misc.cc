@@ -14,7 +14,10 @@
 #include "nix/util/strings.hh"
 #include "nix/util/json-utils.hh"
 
+#include <boost/compat/move_only_function.hpp>
 #include <boost/unordered/unordered_flat_set.hpp>
+
+#include <mutex>
 
 namespace nix {
 
@@ -87,6 +90,77 @@ const ContentAddress * getDerivationCA(const Derivation & drv)
     return nullptr;
 }
 
+namespace {
+
+/**
+ * A substituter's answer that may arrive after the lookup no longer needs
+ * it. Only a waiting coroutine holds the event loop open, so a late answer
+ * from a lower-priority substituter does not delay the caller
+ */
+struct PendingPathInfo
+{
+    using Answer = std::future<ref<const ValidPathInfo>>;
+
+    std::mutex mutex;
+    std::optional<Answer> answer;
+    boost::compat::move_only_function<void(Answer)> waiter;
+};
+
+} // namespace
+
+static std::shared_ptr<PendingPathInfo> startQueryPathInfo(ref<Store> sub, const StorePath & path)
+{
+    auto pending = std::make_shared<PendingPathInfo>();
+    /* The callback keeps the substituter alive in case it runs after
+       everything else let go of it */
+    sub->queryPathInfo(
+        path, Callback<ref<const ValidPathInfo>>([pending, sub](PendingPathInfo::Answer answer) {
+            decltype(pending->waiter) waiter;
+            {
+                std::lock_guard lock(pending->mutex);
+                if (pending->waiter)
+                    waiter = std::move(pending->waiter);
+                else
+                    pending->answer = std::move(answer);
+            }
+            if (waiter)
+                waiter(std::move(answer));
+        }));
+    return pending;
+}
+
+static asio::awaitable<PendingPathInfo::Answer> awaitPathInfo(std::shared_ptr<PendingPathInfo> pending)
+{
+    return asio::async_initiate<decltype(asio::use_awaitable), void(PendingPathInfo::Answer)>(
+        [pending](auto handler) {
+            auto executor = asio::get_associated_executor(handler);
+            std::unique_lock lock(pending->mutex);
+            if (pending->answer) {
+                auto answer = std::move(*pending->answer);
+                pending->answer.reset();
+                lock.unlock();
+                asio::post(executor, [h = std::move(handler), answer = std::move(answer)]() mutable {
+                    std::move(h)(std::move(answer));
+                });
+                return;
+            }
+            pending->waiter = [executor,
+                               h = std::move(handler),
+                               guard = asio::make_work_guard(static_cast<asio::io_context &>(
+                                   asio::query(executor, asio::execution::context)))](
+                                  PendingPathInfo::Answer answer) mutable {
+                asio::post(executor, [h = std::move(h), answer = std::move(answer)]() mutable {
+                    std::move(h)(std::move(answer));
+                });
+                /* This may run on another thread. Let go of the executor
+                   before the guard, whose release may let the loop finish */
+                executor = {};
+                guard.reset();
+            };
+        },
+        asio::use_awaitable);
+}
+
 static asio::awaitable<void>
 querySubstitutablePathInfosAsync(Store & store, const StorePathCAMap & paths, SubstitutablePathInfos & infos)
 {
@@ -99,7 +173,8 @@ querySubstitutablePathInfosAsync(Store & store, const StorePathCAMap & paths, Su
 
         /* Ask all substituters at once, then take the answers in priority
            order, so that a path missing from several caches costs the
-           slowest lookup rather than the sum of them. */
+           slowest lookup rather than the sum of them, and a hit does not
+           wait for the caches below it */
         std::vector<std::optional<StorePath>> subPaths;
         std::vector<size_t> asked;
         for (auto & sub : subs) {
@@ -130,14 +205,9 @@ querySubstitutablePathInfosAsync(Store & store, const StorePathCAMap & paths, Su
             subPaths.push_back(std::move(subPath));
         }
 
-        std::vector<std::optional<std::future<ref<const ValidPathInfo>>>> answers(subs.size());
-        co_await forEachAsync(asked, [&](size_t i) -> asio::awaitable<void> {
-            answers[i] = co_await callbackToAwaitable<ref<const ValidPathInfo>>(
-                [subPath = *subPaths[i], &sub = subs[i]](Callback<ref<const ValidPathInfo>> cb) {
-                    sub->queryPathInfo(subPath, std::move(cb));
-                },
-                asio::use_awaitable);
-        });
+        std::vector<std::shared_ptr<PendingPathInfo>> answers(subs.size());
+        for (auto i : asked)
+            answers[i] = startQueryPathInfo(subs[i], *subPaths[i]);
 
         std::optional<Error> lastStoresException = std::nullopt;
         for (size_t i = 0; i < subs.size(); ++i) {
@@ -151,7 +221,7 @@ querySubstitutablePathInfosAsync(Store & store, const StorePathCAMap & paths, Su
 
             auto & sub = subs[i];
             try {
-                auto info = answers[i]->get();
+                auto info = (co_await awaitPathInfo(answers[i])).get();
 
                 if (sub->storeDir != store.storeDir && !(info->isContentAddressed(*sub) && info->references.empty()))
                     continue;
