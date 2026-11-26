@@ -361,6 +361,7 @@ void ExprSelect::bindVars(EvalState & es, const std::shared_ptr<const StaticEnv>
         es.exprEnvs.insert(std::make_pair(this, env));
 
     e->bindVars(es, env);
+    baseIsVar = dynamic_cast<ExprVar *>(e);
     if (def)
         def->bindVars(es, env);
     for (auto & i : getAttrPath())
@@ -629,6 +630,7 @@ void ExprCall::bindVars(EvalState & es, const std::shared_ptr<const StaticEnv> &
         es.exprEnvs.insert(std::make_pair(this, env));
 
     fun->bindVars(es, env);
+    funIsVar = dynamic_cast<ExprVar *>(fun);
     for (auto e : *args)
         e->bindVars(es, env);
 }

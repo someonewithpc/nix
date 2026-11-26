@@ -1698,11 +1698,16 @@ Value * ExprList::maybeThunk(EvalState & state, Env & env)
     return Expr::maybeThunk(state, env);
 }
 
+[[gnu::always_inline]] inline Value * ExprVar::evalInPlace(EvalState & state, Env & env)
+{
+    Value * v = state.lookupVar(&env, *this, false);
+    state.forceValue(*v, pos);
+    return v;
+}
+
 void ExprVar::eval(EvalState & state, Env & env, Value & v)
 {
-    Value * v2 = state.lookupVar(&env, *this, false);
-    state.forceValue(*v2, pos);
-    v = *v2;
+    v = *evalInPlace(state, env);
 }
 
 static std::string showAttrSelectionPath(EvalState & state, Env & env, std::span<const AttrName> attrPath)
@@ -1735,7 +1740,16 @@ void ExprSelect::eval(EvalState & state, Env & env, Value & v)
     // cursor, result if successful
     Value * vAttrs = &vTmp;
 
-    e->eval(state, env, vTmp, "while selecting an attribute");
+    if (baseIsVar) {
+        auto & var = *static_cast<ExprVar *>(e);
+        try {
+            vAttrs = var.evalInPlace(state, env);
+        } catch (Error & err) {
+            err.addTrace(state.positions[var.pos], "while selecting an attribute");
+            throw;
+        }
+    } else
+        e->eval(state, env, vTmp, "while selecting an attribute");
 
     try {
         auto dts = state.debugRepl ? makeDebugTraceStacker(
@@ -2087,7 +2101,11 @@ void ExprCall::eval(EvalState & state, Env & env, Value & v)
         state.debugRepl ? makeDebugTraceStacker(state, *this, env, getPos(), "while calling a function") : nullptr;
 
     Value vFun;
-    fun->eval(state, env, vFun);
+    Value * pFun = &vFun;
+    if (funIsVar)
+        pFun = static_cast<ExprVar *>(fun)->evalInPlace(state, env);
+    else
+        fun->eval(state, env, vFun);
 
     // Empirical arity of Nixpkgs lambdas by regex e.g. ([a-zA-Z]+:(\s|(/\*.*\/)|(#.*\n))*){5}
     // 2: over 4000
@@ -2099,7 +2117,7 @@ void ExprCall::eval(EvalState & state, Env & env, Value & v)
     for (size_t i = 0; i < args->size(); ++i)
         vArgs[i] = (*args)[i]->maybeThunk(state, env);
 
-    state.callFunction(vFun, vArgs, v, pos);
+    state.callFunction(*pFun, vArgs, v, pos);
 }
 
 // Lifted out of callFunction() because it creates a temporary that

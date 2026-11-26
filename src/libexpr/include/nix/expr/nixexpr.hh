@@ -262,6 +262,12 @@ struct ExprVar : Expr
         , name(name) {};
     Value * maybeThunk(EvalState & state, Env & env) override;
 
+    /**
+     * Does what `eval` does, but returns the forced Value in its
+     * environment instead of copying it
+     */
+    inline Value * evalInPlace(EvalState & state, Env & env);
+
     PosIdx getPos() const override
     {
         return pos;
@@ -295,6 +301,10 @@ struct ExprSelect : Expr
     uint32_t nAttrPath;
     Expr *e, *def;
     AttrName * attrPathStart;
+    /**
+     * Set by bindVars when `e` is an `ExprVar`
+     */
+    bool baseIsVar = false;
 
     ExprSelect(
         std::pmr::polymorphic_allocator<char> & alloc,
@@ -787,6 +797,10 @@ struct ExprCall : Expr
     std::optional<std::pmr::vector<Expr *>> args;
     PosIdx pos;
     std::optional<PosIdx> cursedOrEndPos; // used during parsing to warn about https://github.com/NixOS/nix/issues/11118
+    /**
+     * Set by bindVars when `fun` is an `ExprVar`
+     */
+    bool funIsVar = false;
 
     ExprCall(const PosIdx & pos, Expr * fun, std::pmr::vector<Expr *> && args)
         : fun(fun)
