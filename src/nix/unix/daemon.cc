@@ -18,6 +18,7 @@
 #include "nix/store/daemon.hh"
 #include "man-pages.hh"
 #include "nix/util/socket.hh"
+#include "nix/util/unix-domain-socket.hh"
 
 #include <algorithm>
 #include <climits>
@@ -30,6 +31,7 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <errno.h>
 #include <pwd.h>
 #include <grp.h>
@@ -238,6 +240,139 @@ static std::pair<TrustedFlag, std::optional<std::string>> authPeer(const unix::P
 }
 
 /**
+ * Serve one connection in a forked worker. `store` may have been opened
+ * before the connection came in.
+ */
+[[noreturn]] static void serveConnection(
+    ref<const StoreConfig> storeConfig,
+    std::shared_ptr<Store> store,
+    Descriptor remote,
+    TrustedFlag trusted,
+    std::optional<pid_t> peerPid)
+{
+    using namespace nix::daemon;
+
+    // For debugging, stuff the pid into argv[1].
+    if (peerPid && savedArgv[1]) {
+        auto processName = std::to_string(*peerPid);
+        strncpy(savedArgv[1], processName.c_str(), strlen(savedArgv[1]));
+    }
+
+    if (auto localStore = dynamic_cast<LocalStore *>(store.get())) {
+        bool same = false;
+        try {
+            same = localStore->reacquireSchemaLock();
+        } catch (Error & e) {
+            debug("reopening the store: %s", e.message());
+        }
+        if (!same)
+            store.reset();
+    }
+
+    // Handle the connection.
+    if (!store) {
+        store = storeConfig->openStore();
+        store->init();
+    }
+    processConnection(
+        ref<Store>(store), FdSource(remote), FdSink(remote), trusted, RecursiveFlag::NotRecursive);
+
+    exit(0);
+}
+
+/**
+ * A worker forked before its connection arrives, so that a client does
+ * not wait for the fork and, for a local store, for the store to open.
+ * The daemon still accepts each connection and authenticates the peer,
+ * then passes the socket and the verdict over `socket`.
+ */
+struct SpareWorker
+{
+    pid_t pid;
+    AutoCloseFD socket;
+};
+
+struct Handover
+{
+    uint8_t trusted;
+    uint8_t hasPeerPid;
+    int32_t peerPid;
+};
+
+static std::optional<SpareWorker>
+forkSpareWorker(ref<const StoreConfig> storeConfig, const std::function<void()> & closeListeners)
+{
+    try {
+        int fds[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == -1)
+            throw SysError("creating a socket pair");
+        AutoCloseFD parentSide(fds[0]), childSide(fds[1]);
+        closeOnExec(parentSide.get());
+        closeOnExec(childSide.get());
+
+        ProcessOptions options;
+        options.errorPrefix = "unexpected Nix daemon error: ";
+        options.dieWithParent = false;
+        options.runExitHandlers = true;
+        auto pid = startProcess(
+            [&]() {
+                setInterrupted(false);
+
+                parentSide.close();
+                closeListeners();
+
+                // Background the daemon.
+                if (setsid() == -1)
+                    throw SysError("creating a new session");
+
+                // Restore normal handling of SIGCHLD.
+                setSigChldAction(false);
+
+                /* Only a local store is opened ahead: others may talk to
+                   the network on open, and would answer from then. A
+                   failure here is left for the connection to hit. */
+                std::shared_ptr<Store> store;
+                if (dynamic_cast<const LocalStoreConfig *>(&*storeConfig)) {
+                    try {
+                        store = storeConfig->openStore();
+                        store->init();
+                        if (auto localStore = dynamic_cast<LocalStore *>(store.get()))
+                            localStore->releaseSchemaLock();
+                    } catch (Error & e) {
+                        debug("not opening the store ahead: %s", e.message());
+                        store.reset();
+                    }
+                }
+
+                Handover handover;
+                unix::ReceivedMessage msg;
+                try {
+                    msg = unix::receiveMessageWithFds(
+                        childSide.get(), std::as_writable_bytes(std::span(&handover, 1)));
+                } catch (EndOfFile &) {
+                    /* The daemon went away. */
+                    exit(0);
+                }
+                if (msg.bytesReceived != sizeof(handover) || msg.fds.size() != 1)
+                    throw Error("bad handover from the daemon");
+                childSide.close();
+
+                serveConnection(
+                    storeConfig,
+                    std::move(store),
+                    msg.fds[0].get(),
+                    handover.trusted ? Trusted : NotTrusted,
+                    handover.hasPeerPid ? std::optional<pid_t>(handover.peerPid) : std::nullopt);
+            },
+            options);
+        return SpareWorker{.pid = pid, .socket = std::move(parentSide)};
+    } catch (Error & e) {
+        debug("cannot start a spare daemon worker: %s", e.message());
+        return std::nullopt;
+    }
+}
+
+/**
  * Run a server. The loop opens a socket and accepts new connections from that
  * socket.
  *
@@ -318,6 +453,8 @@ static void daemonLoop(
        someone is intentionally crashing the daemon to brute-force ASLR. */
     static constexpr unsigned crashLimit = 64;
 
+    std::optional<SpareWorker> spare;
+
     try {
         serveUnixSocket(
             {
@@ -350,6 +487,8 @@ static void daemonLoop(
                                 throw AbortServeSocket("too many daemon worker crashes (%1%)", crashLimit);
                         }
                     },
+                .onListening =
+                    [&](std::function<void()> closeListeners) { spare = forkSpareWorker(storeConfig, closeListeners); },
             },
             [&](AutoCloseFD remote, std::function<void()> closeListeners) {
                 closeOnExec(remote.get());
@@ -372,43 +511,52 @@ static void daemonLoop(
                     peer.pid ? std::to_string(*peer.pid) : "<unknown>",
                     userName.value_or("<unknown>"));
 
-                // Fork a child to handle the connection.
-                ProcessOptions options;
-                options.errorPrefix = "unexpected Nix daemon error: ";
-                options.dieWithParent = false;
-                options.runExitHandlers = true;
-                startProcess(
-                    [&, storeConfig, closeListeners = std::move(closeListeners)]() {
-                        setInterrupted(false);
+                bool handedOver = false;
+                if (spare) {
+                    Handover handover{
+                        .trusted = trusted ? uint8_t(1) : uint8_t(0),
+                        .hasPeerPid = peer.pid ? uint8_t(1) : uint8_t(0),
+                        .peerPid = peer.pid ? int32_t(*peer.pid) : 0,
+                    };
+                    Descriptor fd = remote.get();
+                    try {
+                        unix::sendMessageWithFds(
+                            spare->socket.get(), std::as_bytes(std::span(&handover, 1)), std::span(&fd, 1));
+                        handedOver = true;
+                    } catch (SysError & e) {
+                        /* The spare died; it gets reaped like any worker. */
+                        debug("spare daemon worker %d is gone: %s", spare->pid, e.message());
+                    }
+                    spare.reset();
+                }
 
-                        closeListeners();
+                if (!handedOver) {
+                    // Fork a child to handle the connection.
+                    ProcessOptions options;
+                    options.errorPrefix = "unexpected Nix daemon error: ";
+                    options.dieWithParent = false;
+                    options.runExitHandlers = true;
+                    startProcess(
+                        [&]() {
+                            setInterrupted(false);
 
-                        // Background the daemon.
-                        if (setsid() == -1)
-                            throw SysError("creating a new session");
+                            closeListeners();
 
-                        // Restore normal handling of SIGCHLD.
-                        setSigChldAction(false);
+                            // Background the daemon.
+                            if (setsid() == -1)
+                                throw SysError("creating a new session");
 
-                        // For debugging, stuff the pid into argv[1].
-                        if (peer.pid && savedArgv[1]) {
-                            auto processName = std::to_string(*peer.pid);
-                            strncpy(savedArgv[1], processName.c_str(), strlen(savedArgv[1]));
-                        }
+                            // Restore normal handling of SIGCHLD.
+                            setSigChldAction(false);
 
-                        // Handle the connection.
-                        auto store = storeConfig->openStore();
-                        store->init();
-                        processConnection(
-                            std::move(store),
-                            FdSource(remote.get()),
-                            FdSink(remote.get()),
-                            trusted,
-                            RecursiveFlag::NotRecursive);
+                            serveConnection(storeConfig, nullptr, remote.get(), trusted, peer.pid);
+                        },
+                        options);
+                }
 
-                        exit(0);
-                    },
-                    options);
+                /* The next spare must not hold this connection open. */
+                remote.close();
+                spare = forkSpareWorker(storeConfig, closeListeners);
             });
     } catch (Interrupted & e) {
         return;

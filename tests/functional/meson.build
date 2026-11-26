@@ -81,6 +81,7 @@ suites = [
       'completions.sh',
       'compression-levels.sh',
       'config.sh',
+      'daemon-spare-worker.sh',
       'db-migration.sh',
       'delete-no-keep.sh',
       'dependencies.sh',
