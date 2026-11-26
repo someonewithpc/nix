@@ -14,18 +14,31 @@ scope: {
   inherit stdenv;
 
   mimalloc =
-    if lib.versionAtLeast pkgs.mimalloc.version "3.5.1" then
-      pkgs.mimalloc
-    else
-      pkgs.mimalloc.overrideAttrs rec {
-        version = "3.5.1";
-        src = pkgs.fetchFromGitHub {
-          owner = "microsoft";
-          repo = "mimalloc";
-          tag = "v${version}";
-          hash = "sha256-hljle/jR2hNvy2ikdOna9QZiyqzAuMjNUfC7vxl7g7k=";
+    (
+      if lib.versionAtLeast pkgs.mimalloc.version "3.5.1" then
+        pkgs.mimalloc
+      else
+        pkgs.mimalloc.overrideAttrs rec {
+          version = "3.5.1";
+          src = pkgs.fetchFromGitHub {
+            owner = "microsoft";
+            repo = "mimalloc";
+            tag = "v${version}";
+            hash = "sha256-hljle/jR2hNvy2ikdOna9QZiyqzAuMjNUfC7vxl7g7k=";
+          };
+        }
+    ).overrideAttrs
+      (attrs: {
+        # mimalloc advises huge pages on its arenas, and where THP defrag
+        # is in `madvise` mode a fault there compacts memory first, which
+        # cost a minimal NixOS eval about a second of kernel time. The
+        # define compiles the advice out. The `MI_NO_THP` CMake option and
+        # `MIMALLOC_ALLOW_THP=0` call `prctl(PR_SET_THP_DISABLE)` instead,
+        # which builders would inherit
+        env = attrs.env or { } // {
+          NIX_CFLAGS_COMPILE = toString (attrs.env.NIX_CFLAGS_COMPILE or "") + " -DMI_NO_THP=1";
         };
-      };
+      });
 
   boehmgc =
     (pkgs.boehmgc.override {
