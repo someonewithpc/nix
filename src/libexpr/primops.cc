@@ -1565,6 +1565,22 @@ static void derivationStrictInternal(EvalState & state, std::string_view drvName
     StringSet outputs;
     outputs.insert("out");
 
+    /* Only `instantiate` reads the option trees, and only when it fills
+       in input-addressed output paths. A derivation that is going to be
+       fixed-output, content-addressed or impure (or throw) never gets
+       there */
+    auto * outputHashAttr = attrs->get(state.s.outputHash);
+    auto needOptionTrees = [&] {
+        if (contentAddressed || isImpure)
+            return false;
+        if (!outputHashAttr)
+            return true;
+        if (!ignoreNulls)
+            return false;
+        auto t = outputHashAttr->value->type();
+        return t == nThunk || t == nNull;
+    };
+
     for (auto & i : attrs->lexicographicOrder(state.symbols)) {
         if (i->name == state.s.ignoreNulls)
             continue;
@@ -1665,7 +1681,7 @@ static void derivationStrictInternal(EvalState & state, std::string_view drvName
                         continue;
 
                     jsonObject->json.key(key);
-                    if (isDerivationOptionAttr(key)) {
+                    if (isDerivationOptionAttr(key) && needOptionTrees()) {
                         auto & j = jsonObject->options.structuredAttrs[std::string{key}] =
                             printValueAsJSON(state, true, *i->value, pos, context);
                         jsonObject->json.value(j);
