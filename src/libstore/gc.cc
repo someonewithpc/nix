@@ -14,6 +14,7 @@
 #include "nix/store/posix-fs-canonicalise.hh"
 
 #include "store-config-private.hh"
+#include "drv-hash-memo.hh"
 
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <boost/unordered/unordered_flat_set.hpp>
@@ -371,6 +372,11 @@ struct GCLimitReached
 void LocalStore::collectGarbage(const GCOptions & options, GCResults & results)
 {
     const auto & gcSettings = config->getLocalSettings().getGCSettings();
+
+    Finally flushDrvHashMemo([&]() {
+        if (drvHashMemo)
+            drvHashMemo->flushForgotten();
+    });
 
     bool shouldDelete = options.action == GCOptions::gcDeleteDead || options.action == GCOptions::gcDeleteSpecific;
 

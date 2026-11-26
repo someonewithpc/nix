@@ -1064,6 +1064,9 @@ void LocalStore::invalidatePath(State & state, const StorePath & path)
 
     state.stmts->InvalidatePath.use().apply(printStorePath(path)).exec();
 
+    if (drvHashMemo && path.isDerivation())
+        drvHashMemo->forget(path);
+
     /* Note that the foreign key constraints on the Refs table take
        care of deleting the references entries for `path'. */
 

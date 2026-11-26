@@ -64,6 +64,12 @@ if [[ -n "$(type -p sqlite3)" ]]; then
     sqlite3 "$memo" "delete from MaskedHashesV1; create table MaskedHashesV2 (x); insert into MaskedHashesV2 values (1)"
     addTop 8
     [[ $(sqlite3 "$memo" "select count(*) from MaskedHashesV2") = 1 ]]
+
+    # Garbage collection drops the rows of the derivations it deletes
+    [[ $(sqlite3 "$memo" "select count(*) from MaskedHashesV1 where path = '$dep'") = 1 ]]
+    nix-store --gc > /dev/null
+    [[ ! -e $dep ]]
+    [[ $(sqlite3 "$memo" "select count(*) from MaskedHashesV1 where path = '$dep'") = 0 ]]
 fi
 
 killDaemon

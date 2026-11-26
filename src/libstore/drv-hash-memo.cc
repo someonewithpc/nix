@@ -73,12 +73,16 @@ DrvHashMemo::DrvHashMemo(const StoreDirConfig & store, std::filesystem::path pat
 {
 }
 
-DrvHashMemo::~DrvHashMemo() = default;
+DrvHashMemo::~DrvHashMemo()
+{
+    flushForgotten();
+}
 
 void DrvHashMemo::State::close()
 {
     query.reset();
     insert.reset();
+    remove.reset();
     db.reset();
 }
 
@@ -93,6 +97,7 @@ void DrvHashMemo::prepare(State & state)
     db.exec(drvHashMemoSchema);
     state.query.emplace(db, "select value, checksum from MaskedHashesV1 where path = ?");
     state.insert.emplace(db, "insert or replace into MaskedHashesV1 (path, value, checksum) values (?, ?, ?)");
+    state.remove.emplace(db, "delete from MaskedHashesV1 where path = ?");
 }
 
 bool DrvHashMemo::usable(State & state) noexcept
@@ -111,7 +116,7 @@ bool DrvHashMemo::usable(State & state) noexcept
     } catch (Error & e) {
         debug("not using the derivation hash memo %s: %s", PathFmt(path), e.message());
     }
-    if (!state.query || !state.insert) {
+    if (!state.query || !state.insert || !state.remove) {
         state.failed = true;
         state.close();
     }
@@ -131,6 +136,7 @@ void DrvHashMemo::handleError(State & state, const SQLiteError & e) noexcept
         try {
             state.query.reset();
             state.insert.reset();
+            state.remove.reset();
             auto & db = *state.db;
             sqlite3_db_config(db, SQLITE_DBCONFIG_RESET_DATABASE, 1, 0);
             int res = sqlite3_exec(db, "vacuum", 0, 0, 0);
@@ -203,6 +209,39 @@ void DrvHashMemo::flush() noexcept
 void DrvHashMemo::discard() noexcept
 {
     _state.lock()->pending.clear();
+}
+
+void DrvHashMemo::forget(const StorePath & drvPath) noexcept
+{
+    try {
+        auto state(_state.lock());
+        state->forgotten.push_back(store.printStorePath(drvPath));
+        if (state->forgotten.size() >= 1024)
+            flushForgotten(*state);
+    } catch (...) {
+    }
+}
+
+void DrvHashMemo::flushForgotten() noexcept
+{
+    flushForgotten(*_state.lock());
+}
+
+void DrvHashMemo::flushForgotten(State & state) noexcept
+{
+    auto forgotten = std::move(state.forgotten);
+    state.forgotten.clear();
+    if (forgotten.empty() || !usable(state))
+        return;
+    try {
+        SQLiteTxn txn(*state.db);
+        for (auto & path : forgotten)
+            state.remove->use().apply(path).exec();
+        txn.commit();
+    } catch (SQLiteError & e) {
+        handleError(state, e);
+    } catch (...) {
+    }
 }
 
 } // namespace nix

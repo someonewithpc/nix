@@ -31,6 +31,15 @@ struct DrvHashMemo : derivation::masked::PersistentHashes
     void flush() noexcept override;
     void discard() noexcept override;
 
+    /**
+     * Drop the row of a derivation that left the store. Kept until a
+     * batch is full or `flushForgotten`: a row that outlives its
+     * derivation is still right, it only takes space.
+     */
+    void forget(const StorePath & drvPath) noexcept;
+
+    void flushForgotten() noexcept;
+
 private:
     const StoreDirConfig & store;
     const std::filesystem::path path;
@@ -41,12 +50,13 @@ private:
         bool failed = false;
         bool reset = false;
         std::optional<SQLite> db;
-        std::optional<SQLiteStmt> query, insert;
+        std::optional<SQLiteStmt> query, insert, remove;
         struct Row
         {
             std::string path, value, checksum;
         };
         std::vector<Row> pending;
+        std::vector<std::string> forgotten;
 
         void close();
     };
@@ -56,6 +66,7 @@ private:
     bool usable(State & state) noexcept;
     void prepare(State & state);
     void handleError(State & state, const SQLiteError & e) noexcept;
+    void flushForgotten(State & state) noexcept;
 };
 
 } // namespace nix
