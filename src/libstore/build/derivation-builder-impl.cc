@@ -152,6 +152,16 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
 
     std::map<std::string, std::variant<AlreadyRegistered, PerhapsNeedToRegister>> outputReferencesIfUnregistered;
     std::map<std::string, PosixStat> outputStats;
+
+    /* When every output is input-addressed and was built at its final
+       path, nothing below rewrites or moves an output. Then the dump that
+       scans for references also gives the NAR hash. */
+    bool inPlace = outputRewrites.empty() && std::ranges::all_of(drv.outputs, [&](const auto & output) {
+        auto * ia = std::get_if<DerivationOutput::InputAddressed>(&output.second.raw);
+        auto scratchPath = get(scratchOutputs, output.first);
+        return ia && scratchPath && *scratchPath == ia->path;
+    });
+    std::map<std::string, HashResult> inPlaceNarHashes;
     for (auto & [outputName, _] : drv.outputs) {
         auto scratchOutput = get(scratchOutputs, outputName);
         assert(scratchOutput);
@@ -219,9 +229,15 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
         else {
             debug("scanning for references for output '%s' in temp location %s", outputName, PathFmt(actualPath));
 
-            /* Pass blank Sink as we are not ready to hash data at this stage. */
-            NullSink blank;
-            references = scanForReferences(blank, actualPath, referenceablePaths);
+            if (inPlace) {
+                HashSink narSink{HashAlgorithm::SHA256};
+                references = scanForReferences(narSink, actualPath, referenceablePaths);
+                inPlaceNarHashes.insert_or_assign(outputName, narSink.finish());
+            } else {
+                /* Pass blank Sink as we are not ready to hash data at this stage. */
+                NullSink blank;
+                references = scanForReferences(blank, actualPath, referenceablePaths);
+            }
         }
 
         StringSet referencedOutputs;
@@ -470,10 +486,12 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
                         outputRewrites.insert_or_assign(
                             std::string{scratchPath->hashPart()}, std::string{requiredFinalPath.hashPart()});
                     rewriteOutput(outputRewrites);
-                    HashResult narHashAndSize = hashPath(
-                        {makeFSSourceAccessor(actualPath), CanonPath::root},
-                        FileSerialisationMethod::NixArchive,
-                        HashAlgorithm::SHA256);
+                    auto inPlaceNarHash = get(inPlaceNarHashes, outputName);
+                    HashResult narHashAndSize = inPlaceNarHash ? *inPlaceNarHash
+                                                               : hashPath(
+                                                                     {makeFSSourceAccessor(actualPath), CanonPath::root},
+                                                                     FileSerialisationMethod::NixArchive,
+                                                                     HashAlgorithm::SHA256);
                     ValidPathInfo newInfo0{requiredFinalPath, {*store, narHashAndSize.hash}};
                     newInfo0.narSize = narHashAndSize.numBytesDigested;
                     auto refs = rewriteRefs();
