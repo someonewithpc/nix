@@ -535,12 +535,11 @@ void RemoteStore::flushDerivationWrites()
        filling the socket buffer before we read them. */
     addTempRoots(batch.paths);
 
-    /* Text files and source copies are sent whether valid or not, as
-       `AddToStore` would */
+    /* Text files and source copies the store has are left out too: the
+       daemon would drop them, as the temp roots keep them valid */
     StorePathSet toCheck;
     for (auto & drv : batch.drvs)
-        if (drv.kind != PendingDerivation::Kind::Text && drv.kind != PendingDerivation::Kind::Nar)
-            toCheck.insert(drv.path);
+        toCheck.insert(drv.path);
 
     StorePathSet valid;
     {
@@ -564,12 +563,15 @@ void RemoteStore::flushDerivationWrites()
     /* In queue order, since a write may reference an earlier one */
     std::vector<const PendingDerivation *> texts;
     for (auto & drv : batch.drvs) {
+        if (valid.contains(drv.path)) {
+            if (drv.kind == PendingDerivation::Kind::Text || drv.kind == PendingDerivation::Kind::Nar)
+                invalidatePathInfoCacheFor(drv.path);
+            continue;
+        }
         if (drv.kind == PendingDerivation::Kind::Text || drv.kind == PendingDerivation::Kind::Nar) {
             texts.push_back(&drv);
             continue;
         }
-        if (valid.contains(drv.path))
-            continue;
         addTextsToStore(texts);
         texts.clear();
         if (drv.kind == PendingDerivation::Kind::Source) {
