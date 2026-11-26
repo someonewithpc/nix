@@ -39,20 +39,13 @@ PersistentHashes::Scope::~Scope()
         own->flush();
 }
 
-/* pathMaskedHash and hashInput are mutually recursive
- */
-
 /**
- * Look up the derivation by value and memoize the `hashInput` call.
+ * Compute the masked hash of the derivation at `drvPath`, which the
+ * memo does not have, or take it from the persistent one, and memoize it.
  */
 static MaskedHash
-pathMaskedHash(const StoreDirConfig & store, ReadDerivation & readDerivation, const StorePath & drvPath)
+pathMaskedHashUncached(const StoreDirConfig & store, ReadDerivation & readDerivation, const StorePath & drvPath)
 {
-    std::optional<MaskedHash> hash;
-    if (hashes.cvisit(drvPath, [&hash](const auto & kv) { hash.emplace(kv.second); })) {
-        return *hash;
-    }
-
     auto persistent = persistentHashes;
     if (persistent)
         if (auto h = persistent->get(drvPath)) {
@@ -76,20 +69,17 @@ pathMaskedHash(const StoreDirConfig & store, ReadDerivation & readDerivation, co
 }
 
 /**
- * Look up the masked hash for the input derivation at `drvPath` and
- * insert the result into `drvInputs`.
+ * Insert the masked hash `res` of an input derivation with the given
+ * outputs into `drvInputs`.
  *
  * Returns `true` if deferred and cannot mutate (the caller should bail out).
  */
-static bool inputMasked(
-    const StoreDirConfig & store,
-    ReadDerivation & readDerivation,
+static bool addMasked(
     HashInputs::DrvMap & drvInputs,
-    const StorePath & drvPath,
+    const MaskedHash & res,
     const std::set<OutputName, std::less<>> & outputNames,
     std::string_view drvName)
 {
-    const auto & res = pathMaskedHash(store, readDerivation, drvPath);
     return std::visit(
         overloaded{
             [&](const MaskedHash::DeferredDrv &) { return true; },
@@ -111,6 +101,30 @@ static bool inputMasked(
             },
         },
         res.raw);
+}
+
+/**
+ * Look up the masked hash for the input derivation at `drvPath`, by
+ * value and memoizing the `hashInput` call, and insert the result into
+ * `drvInputs`. A memoized hash is read in place rather than copied out.
+ *
+ * This and hashInput are mutually recursive.
+ *
+ * Returns `true` if deferred and cannot mutate (the caller should bail out).
+ */
+static bool inputMasked(
+    const StoreDirConfig & store,
+    ReadDerivation & readDerivation,
+    HashInputs::DrvMap & drvInputs,
+    const StorePath & drvPath,
+    const std::set<OutputName, std::less<>> & outputNames,
+    std::string_view drvName)
+{
+    std::optional<bool> deferred;
+    hashes.cvisit(drvPath, [&](const auto & kv) { deferred = addMasked(drvInputs, kv.second, outputNames, drvName); });
+    if (deferred)
+        return *deferred;
+    return addMasked(drvInputs, pathMaskedHashUncached(store, readDerivation, drvPath), outputNames, drvName);
 }
 
 std::optional<HashInputs::DrvMap> maskInputs(
