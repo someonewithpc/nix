@@ -23,11 +23,13 @@
 #include "nix/util/signals.hh"
 #include "nix/util/socket.hh"
 
+#include <thread>
 #include <variant>
 #include <utility>
 
 #ifndef _WIN32
 #  include <sys/socket.h>
+#  include <unistd.h>
 #endif
 
 #include <nlohmann/json.hpp>
@@ -44,9 +46,13 @@ RemoteStore::RemoteStore(const Config & config)
           make_ref<Pool<Connection>>(
               std::max(1, config.maxConnections.get()),
               [this]() {
-                  auto conn = openConnectionWrapper();
+                  auto ahead = takeConnectionAhead();
+                  auto conn = ahead ? ref(ahead) : openConnectionWrapper();
                   try {
-                      initConnection(*conn);
+                      if (ahead)
+                          finishConnection(*conn);
+                      else
+                          initConnection(*conn);
                   } catch (...) {
                       failed = true;
                       throw;
@@ -65,7 +71,63 @@ RemoteStore::RemoteStore(const Config & config)
 {
 }
 
+struct RemoteStore::ConnectionAhead
+{
+    std::shared_ptr<Connection> conn;
+    std::thread thread;
+#ifndef _WIN32
+    pid_t pid = getpid();
+#endif
+
+    ~ConnectionAhead()
+    {
+        if (!thread.joinable())
+            return;
+#ifndef _WIN32
+        /* A forked child has no such thread to wait for. */
+        if (getpid() != pid) {
+            thread.detach();
+            return;
+        }
+#endif
+        thread.join();
+    }
+};
+
+RemoteStore::~RemoteStore()
+{
+    /* Wait for the handshake rather than cut it off, which the daemon
+       would log as an error */
+    auto ahead = std::move(*connectionAhead.lock());
+}
+
 void RemoteStore::anchor() {}
+
+void RemoteStore::connectAhead(std::function<ref<Connection>()> open)
+{
+    if (failed || connections->count())
+        return;
+    auto ahead(connectionAhead.lock());
+    if (*ahead)
+        return;
+    auto a = std::make_unique<ConnectionAhead>();
+    a->thread = std::thread([&conn = a->conn, open = std::move(open)]() {
+        try {
+            conn = open();
+        } catch (...) {
+        }
+    });
+    *ahead = std::move(a);
+}
+
+std::shared_ptr<RemoteStore::Connection> RemoteStore::takeConnectionAhead()
+{
+    auto ahead = std::move(*connectionAhead.lock());
+    if (!ahead)
+        return nullptr;
+    ahead->thread.join();
+    return std::move(ahead->conn);
+}
 
 ref<RemoteStore::Connection> RemoteStore::openConnectionWrapper()
 {
@@ -86,37 +148,50 @@ ref<RemoteStore::Connection> RemoteStore::openConnectionWrapper()
 
 void RemoteStore::initConnection(Connection & conn)
 {
-    /* Send the magic greeting, check for the reply. */
     try {
-        conn.from.endOfFileError = "Nix daemon disconnected unexpectedly (maybe it crashed?)";
+        handshake(conn, config);
+    } catch (Error & e) {
+        throw Error("cannot open connection to remote store '%s': %s", config.getHumanReadableURI(), e.what());
+    }
+    finishConnection(conn);
+}
 
-        StringSink saved;
-        TeeSource tee(conn.from, saved);
-        try {
-            // The following features aren't in the `latest` constant because it is
-            // shared with the daemon, which only adds the features under certain conditions.
-            // Adding is easier than removing.
-            auto localVersion = WorkerProto::latest;
-            localVersion.features.insert(std::string{WorkerProto::featureDisableSetOptions});
-            localVersion.features.insert(std::string{WorkerProto::featureAddToStoreScanning});
-            localVersion.features.insert(std::string{WorkerProto::featureSubmitOutput});
+void RemoteStore::handshake(Connection & conn, const StoreDirConfig & storeDir)
+{
+    /* Send the magic greeting, check for the reply. */
+    conn.from.endOfFileError = "Nix daemon disconnected unexpectedly (maybe it crashed?)";
 
-            conn.protoVersion = WorkerProto::BasicClientConnection::handshake(conn.to, tee, localVersion);
-            if (conn.protoVersion.number < WorkerProto::minimum.number)
-                throw Error("the Nix daemon version is too old");
-        } catch (SerialisationError & e) {
-            /* In case the other side is waiting for our input, close
-               it. */
-            conn.closeWrite();
-            {
-                NullSink nullSink;
-                tee.drainInto(nullSink);
-            }
-            throw Error("protocol mismatch, got '%s'", chomp(saved.s));
+    StringSink saved;
+    TeeSource tee(conn.from, saved);
+    try {
+        // The following features aren't in the `latest` constant because it is
+        // shared with the daemon, which only adds the features under certain conditions.
+        // Adding is easier than removing.
+        auto localVersion = WorkerProto::latest;
+        localVersion.features.insert(std::string{WorkerProto::featureDisableSetOptions});
+        localVersion.features.insert(std::string{WorkerProto::featureAddToStoreScanning});
+        localVersion.features.insert(std::string{WorkerProto::featureSubmitOutput});
+
+        conn.protoVersion = WorkerProto::BasicClientConnection::handshake(conn.to, tee, localVersion);
+        if (conn.protoVersion.number < WorkerProto::minimum.number)
+            throw Error("the Nix daemon version is too old");
+    } catch (SerialisationError & e) {
+        /* In case the other side is waiting for our input, close
+           it. */
+        conn.closeWrite();
+        {
+            NullSink nullSink;
+            tee.drainInto(nullSink);
         }
+        throw Error("protocol mismatch, got '%s'", chomp(saved.s));
+    }
 
-        static_cast<WorkerProto::ClientHandshakeInfo &>(conn) = conn.postHandshake(*this);
+    static_cast<WorkerProto::ClientHandshakeInfo &>(conn) = conn.postHandshake(storeDir);
+}
 
+void RemoteStore::finishConnection(Connection & conn)
+{
+    try {
         for (auto & feature : conn.protoVersion.features)
             debug("negotiated feature '%s'", feature);
 

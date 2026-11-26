@@ -1053,6 +1053,13 @@ public:
     virtual void connect() {};
 
     /**
+     * Start opening a connection in the background, for a store that
+     * will soon need one, so that the other side's set-up overlaps
+     * with this process's work. Otherwise this is a no-op.
+     */
+    virtual void connectAhead() {}
+
+    /**
      * Get the protocol version of this store or it's connection.
      */
     virtual unsigned int getProtocol()

@@ -3,6 +3,8 @@
 
 #include <limits>
 #include <set>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -59,6 +61,8 @@ public:
     const Config & config;
 
     RemoteStore(const Config & config);
+
+    ~RemoteStore();
 
     /* Implementations of abstract store API methods. */
 
@@ -215,6 +219,25 @@ protected:
 
     void initConnection(Connection & conn);
 
+    /**
+     * The part of `initConnection()` that needs nothing but the
+     * connection, so it can run on another thread.
+     */
+    static void handshake(Connection & conn, const StoreDirConfig & storeDir);
+
+    /**
+     * The rest of `initConnection()` after `handshake()`.
+     */
+    void finishConnection(Connection & conn);
+
+    /**
+     * Run `open` on a helper thread, unless a connection has already
+     * been opened. `open` must not use this store. The pool takes the
+     * connection it returns as its first one, or opens one as usual if
+     * `open` failed.
+     */
+    void connectAhead(std::function<ref<Connection>()> open);
+
     ref<Pool<Connection>> connections;
 
     virtual void setOptions(Connection & conn);
@@ -305,6 +328,12 @@ private:
      * Used by shutdownConnections() to break blocking I/O on interrupt.
      */
     Sync<std::set<Descriptor>> connectionFds;
+
+    struct ConnectionAhead;
+
+    Sync<std::unique_ptr<ConnectionAhead>> connectionAhead;
+
+    std::shared_ptr<Connection> takeConnectionAhead();
 
     friend struct RemoteBuilder;
 };

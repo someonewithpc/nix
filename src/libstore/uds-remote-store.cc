@@ -90,10 +90,15 @@ void UDSRemoteStore::Connection::closeWrite()
 
 ref<RemoteStore::Connection> UDSRemoteStore::openConnection()
 {
+    return connectTo(config->path);
+}
+
+ref<UDSRemoteStore::Connection> UDSRemoteStore::connectTo(const std::filesystem::path & path)
+{
     auto conn = make_ref<Connection>();
 
     /* Connect to a daemon that does the privileged work for us. */
-    conn->fd = nix::connect(config->path);
+    conn->fd = nix::connect(path);
 
     conn->from.fd = conn->fd.get();
     conn->to.fd = conn->fd.get();
@@ -101,6 +106,15 @@ ref<RemoteStore::Connection> UDSRemoteStore::openConnection()
     conn->startTime = std::chrono::steady_clock::now();
 
     return conn;
+}
+
+void UDSRemoteStore::connectAhead()
+{
+    RemoteStore::connectAhead([config = config]() -> ref<RemoteStore::Connection> {
+        auto conn = connectTo(config->path);
+        handshake(*conn, *config);
+        return conn;
+    });
 }
 
 void UDSRemoteStore::addIndirectRoot(const std::filesystem::path & path)

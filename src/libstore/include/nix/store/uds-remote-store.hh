@@ -96,6 +96,8 @@ public:
      */
     void addIndirectRoot(const std::filesystem::path & path) override;
 
+    void connectAhead() override;
+
 private:
 
     struct Connection : RemoteStore::Connection
@@ -105,6 +107,8 @@ private:
     };
 
     ref<RemoteStore::Connection> openConnection() override;
+
+    static ref<Connection> connectTo(const std::filesystem::path & path);
 };
 
 } // namespace nix

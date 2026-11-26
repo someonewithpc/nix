@@ -63,6 +63,10 @@ InstallableFlake::InstallableFlake(
 {
     if (cmd && cmd->getAutoArgs(*state)->size())
         throw UsageError("'--arg' and '--argstr' are incompatible with flakes");
+
+    /* Locking the flake talks to the store, so let the daemon start
+       while the flake is fetched and read */
+    state->store->connectAhead();
 }
 
 DerivedPathsWithInfo InstallableFlake::toDerivedPaths()
