@@ -180,7 +180,17 @@ static void initLibGit2()
     std::call_once(initialized, []() {
         if (git_libgit2_init() < 0)
             throw GitError("initialising libgit2");
+        /* Hashing every object read is about a third of the cost of
+           reading the tarball cache. verifyAllReads() turns it back on
+           for other repositories. */
+        git_libgit2_opts(GIT_OPT_ENABLE_STRICT_HASH_VERIFICATION, 0);
     });
+}
+
+static void verifyAllReads()
+{
+    static std::once_flag done;
+    std::call_once(done, []() { git_libgit2_opts(GIT_OPT_ENABLE_STRICT_HASH_VERIFICATION, 1); });
 }
 
 static git_oid hashToOID(const Hash & hash)
@@ -374,6 +384,8 @@ struct GitRepoImpl : GitRepo, std::enable_shared_from_this<GitRepoImpl>
         , options(_options)
     {
         initLibGit2();
+        if (options.verifyReads)
+            verifyAllReads();
 
         initRepoAtomically(path, options);
         if (git_repository_open(Setter(repo), path.string().c_str()))
@@ -1729,7 +1741,8 @@ static std::filesystem::path tarballCacheDir()
     return repoDir;
 }
 
-static constexpr GitRepo::Options tarballCacheOptions{.create = true, .bare = true, .packfilesOnly = true};
+static constexpr GitRepo::Options tarballCacheOptions{
+    .create = true, .bare = true, .packfilesOnly = true, .verifyReads = false};
 
 ref<GitRepo> Settings::getTarballCache() const
 {

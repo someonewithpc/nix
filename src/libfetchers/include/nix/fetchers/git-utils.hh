@@ -32,6 +32,12 @@ struct GitRepo
         bool create = false;
         bool bare = false;
         bool packfilesOnly = false;
+        /**
+         * Whether libgit2 should check the hash of each object it reads.
+         * The check is process-wide: it is off until a repository that
+         * wants it is opened, and stays on from then on.
+         */
+        bool verifyReads = true;
     };
 
     static ref<GitRepo> openRepo(const std::filesystem::path & path, Options options);
