@@ -4,6 +4,7 @@
 #include "nix/util/base-nix-32.hh"
 
 #include <cstdlib>
+#include <cstring>
 #include <algorithm>
 
 namespace nix {
@@ -29,10 +30,10 @@ static void search(std::string_view s, StringSet & hashes, StringSet & seen)
             }
         if (!match)
             continue;
-        std::string ref(s.substr(i, refLength));
-        if (hashes.erase(ref)) {
+        auto ref = s.substr(i, refLength);
+        if (auto found = hashes.find(ref); found != hashes.end()) {
             debug("found reference to '%1%' at offset '%2%'", ref, i);
-            seen.insert(ref);
+            seen.insert(hashes.extract(found));
         }
         ++i;
     }
@@ -43,17 +44,21 @@ void RefScanSink::operator()(std::string_view data)
     /* It's possible that a reference spans the previous and current
        fragment, so search in the concatenation of the tail of the
        previous fragment and the start of the current fragment. */
-    auto s = tail;
+    char s[2 * refLength];
     auto tailLen = std::min(data.size(), refLength);
-    s.append(data.data(), tailLen);
-    search(s, hashes, seen);
+    std::copy_n(tail, tailSize, s);
+    std::copy_n(data.data(), tailLen, s + tailSize);
+    search(std::string_view(s, tailSize + tailLen), hashes, seen);
 
     search(data, hashes, seen);
 
     auto rest = refLength - tailLen;
-    if (rest < tail.size())
-        tail = tail.substr(tail.size() - rest);
-    tail.append(data.data() + data.size() - tailLen, tailLen);
+    if (rest < tailSize) {
+        std::memmove(tail, tail + tailSize - rest, rest);
+        tailSize = rest;
+    }
+    std::copy_n(data.data() + data.size() - tailLen, tailLen, tail + tailSize);
+    tailSize += tailLen;
 }
 
 RewritingSink::RewritingSink(const std::string & from, const std::string & to, Sink & nextSink)

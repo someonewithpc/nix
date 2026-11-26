@@ -2,6 +2,7 @@
 ///@file
 
 #include "nix/util/hash.hh"
+#include "nix/store/path.hh"
 
 namespace nix {
 
@@ -10,7 +11,11 @@ class RefScanSink : public Sink
     StringSet hashes;
     StringSet seen;
 
-    std::string tail;
+    /**
+     * The last bytes seen, at most the length of a hash part.
+     */
+    char tail[StorePath::HashLen];
+    size_t tailSize = 0;
 
     void anchor() override;
 
