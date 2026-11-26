@@ -12,6 +12,7 @@
 #include "nix/util/environment-variables.hh"
 #include "nix/store/store-api.hh"
 #include "nix/store/derivations.hh"
+#include "nix/store/derivation/instantiate.hh"
 #include "nix/store/downstream-placeholder.hh"
 #include "nix/expr/eval-inline.hh"
 #include "nix/store/filetransfer.hh"
@@ -542,6 +543,7 @@ EvalState::EvalState(
     , debugRepl(nullptr)
     , debugStop(false)
     , trylevel(0)
+    , derivationRepeats(std::make_shared<derivation::Repeats>())
     , importResolutionCache(make_ref<decltype(importResolutionCache)::element_type>())
     , copiedPaths(make_ref<decltype(copiedPaths)::element_type>())
     , fileEvalCache(make_ref<decltype(fileEvalCache)::element_type>())

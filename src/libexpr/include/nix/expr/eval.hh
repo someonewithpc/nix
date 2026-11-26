@@ -57,6 +57,10 @@ namespace eval_cache {
 class EvalCache;
 }
 
+namespace derivation {
+struct Repeats;
+}
+
 /**
  * Increments a count on construction and decrements on destruction.
  */
@@ -516,6 +520,11 @@ public:
      * A cache for evaluation caches, so as to reuse the same root value if possible
      */
     std::map<const Hash, ref<eval_cache::EvalCache>> evalCaches;
+
+    /**
+     * The input-addressed derivations `derivationStrict` instantiated
+     */
+    const std::shared_ptr<derivation::Repeats> derivationRepeats;
 
 private:
 

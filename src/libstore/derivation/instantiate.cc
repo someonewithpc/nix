@@ -6,8 +6,42 @@
 
 namespace nix::derivation {
 
-Instantiated
-instantiate(Store & store, Full & drv, const StructuredAttrsText * structuredAttrs, bool fillIn, bool wantContents)
+static void appendField(std::string & key, std::string_view field)
+{
+    uint32_t size = field.size();
+    key.append(reinterpret_cast<const char *>(&size), sizeof size);
+    key.append(field);
+}
+
+/**
+ * The masked hash covers the ATerm but for the input derivations, which
+ * it has by their masked hashes, and the outputs, which follow from it
+ * and the name
+ */
+static std::string
+repeatKey(const Store & store, const Full & drv, const FullInputs & inputs, const Hash & maskedHash)
+{
+    std::string key;
+    key.reserve(64 + drv.name.size() + inputs.drvs.map.size() * 80);
+    key.append(reinterpret_cast<const char *>(maskedHash.hash), maskedHash.hashSize);
+    appendField(key, store.storeDir);
+    appendField(key, drv.name);
+    for (auto & [drvPath, node] : inputs.drvs.map) {
+        appendField(key, drvPath.to_string());
+        appendField(key, {});
+        for (auto & output : node.value)
+            appendField(key, output);
+    }
+    return key;
+}
+
+Instantiated instantiate(
+    Store & store,
+    Full & drv,
+    const StructuredAttrsText * structuredAttrs,
+    bool fillIn,
+    bool wantContents,
+    Repeats * repeats)
 {
     assert(!(structuredAttrs && drv.structuredAttrs));
 
@@ -38,6 +72,9 @@ instantiate(Store & store, Full & drv, const StructuredAttrsText * structuredAtt
         maskedInputs = masked::maskInputs(store, readDerivation, inputs, drv.name);
     }
 
+    std::string key;
+    Repeats::Entry * repeat = nullptr;
+
     std::optional<std::string_view> json;
     std::string jsonFromDrv;
     if (structuredAttrs) {
@@ -59,6 +96,27 @@ instantiate(Store & store, Full & drv, const StructuredAttrsText * structuredAtt
         sink(unparseMaskedHead(store, drv, *maskedInputs, /*maskOutputs=*/true));
         tail.write(sink, [](std::string_view) { return std::string_view{}; });
         auto drvHash = sink.finish().hash;
+
+        if (repeats) {
+            key = repeatKey(store, drv, inputs, drvHash);
+            if (auto i = repeats->entries.find(key); i != repeats->entries.end()) {
+                repeat = &i->second;
+                if (!wantContents || repeat->written) {
+                    auto outPath = repeat->outputs.begin();
+                    for (auto & [outputName, output] : drv.outputs) {
+                        output = Output::InputAddressed{.path = *outPath};
+                        drv.env.insert_or_assign(outputName, store.printStorePath(*outPath));
+                        ++outPath;
+                    }
+                    return Instantiated{
+                        .path = repeat->path,
+                        .hash = repeat->hash,
+                        .repeat = repeat,
+                        .reused = true,
+                    };
+                }
+            }
+        }
 
         for (auto & [outputName, output] : drv.outputs) {
             auto outPath = store.makeOutputPath(outputName, drvHash, drv.name);
@@ -108,6 +166,14 @@ instantiate(Store & store, Full & drv, const StructuredAttrsText * structuredAtt
             res.hash = sink.finish().hash;
         }
     }
+
+    if (!key.empty() && !repeat) {
+        Repeats::Entry entry{.path = res.path, .hash = res.hash};
+        for (auto & [outputName, output] : drv.outputs)
+            entry.outputs.push_back(std::get<Output::InputAddressed>(output.raw).path);
+        repeat = &repeats->entries.emplace(std::move(key), std::move(entry)).first->second;
+    }
+    res.repeat = repeat;
 
     return res;
 }

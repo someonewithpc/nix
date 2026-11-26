@@ -1957,10 +1957,18 @@ static void derivationStrictInternal(EvalState & state, std::string_view drvName
        write anything. Users commonly do this to speed up evaluation in
        contexts where they don't actually want to build anything. */
     auto inst = derivation::instantiate(
-        *state.store, drv, jsonObject ? &*jsonObject : nullptr, fillIn, /*wantContents=*/!settings.readOnlyMode);
+        *state.store,
+        drv,
+        jsonObject ? &*jsonObject : nullptr,
+        fillIn,
+        /*wantContents=*/!settings.readOnlyMode,
+        state.repair ? nullptr : state.derivationRepeats.get());
     auto & drvPath = inst.path;
-    if (!settings.readOnlyMode)
+    if (!settings.readOnlyMode && !inst.reused) {
         state.store->writeDerivationText(drvPath, inst.contents, inst.references, state.repair);
+        if (inst.repeat)
+            inst.repeat->written = true;
+    }
     auto drvPathS = state.store->printStorePath(drvPath);
 
     printMsg(lvlChatty, "instantiated '%1%' -> '%2%'", drvName, drvPathS);
