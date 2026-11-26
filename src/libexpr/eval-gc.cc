@@ -110,6 +110,13 @@ static inline void initGCReal(size_t wanted)
 
     GC_INIT();
 
+    /* libgc collects once (2 * live + roots) / divisor bytes were
+       allocated since the last collection, 3 by default. An eval that
+       outgrows the initial heap mostly allocates what stays live, so
+       wait longer. GC_FREE_SPACE_DIVISOR still overrides it */
+    if (!getEnv("GC_FREE_SPACE_DIVISOR"))
+        GC_set_free_space_divisor(2);
+
     /* Enable parallel marking. */
     GC_allow_register_threads();
 
