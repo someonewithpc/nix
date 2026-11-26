@@ -117,6 +117,7 @@ suites = [
       'gc-auto.sh',
       'gc-closure.sh',
       'gc-concurrent.sh',
+      'gc-initial-heap-size.sh',
       'gc-non-blocking.sh',
       'gc-runtime.sh',
       'gc.sh',

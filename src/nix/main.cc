@@ -486,7 +486,7 @@ void mainWrapped(int argc, char ** argv)
         });
 
     initNix();
-    initGC();
+    initGC(evalSettings.gcInitialHeapSize.get());
     flakeSettings.configureEvalSettings(evalSettings);
 
 #ifdef __linux__

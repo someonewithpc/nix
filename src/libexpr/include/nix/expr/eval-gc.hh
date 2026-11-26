@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstring>
+#include <cstdint>
+#include <optional>
 
 // For `NIX_USE_BOEHMGC`
 #include "nix/expr/config.hh"
@@ -73,9 +75,10 @@ struct gc_cleanup
 namespace nix {
 
 /**
- * Initialise the Boehm GC, if applicable.
+ * Initialise the Boehm GC, if applicable, with a heap of
+ * `initialHeapSize` bytes (the `gc-initial-heap-size` default if absent)
  */
-void initGC();
+void initGC(std::optional<uint64_t> initialHeapSize = std::nullopt);
 
 /**
  * Make sure `initGC` has already been called.

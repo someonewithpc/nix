@@ -81,24 +81,7 @@ static std::optional<size_t> cgroupMemoryLimit()
 }
 #  endif
 
-/**
- * The `gc-initial-heap-size` setting. The `EvalSettings` that holds it
- * belongs to the program, so it is looked up by name among the settings
- * the configuration files changed
- */
-static size_t initialHeapSize()
-{
-    std::map<std::string, AbstractConfig::SettingInfo> overridden;
-    globalConfig.getSettings(overridden, true);
-    if (auto i = overridden.find("gc-initial-heap-size"); i != overridden.end())
-        try {
-            return string2IntWithUnitPrefix<uint64_t>(i->second.value);
-        } catch (UsageError &) {
-        }
-    return EvalSettings::defaultGCInitialHeapSize;
-}
-
-static inline void initGCReal()
+static inline void initGCReal(size_t wanted)
 {
     /* Initialise the Boehm garbage collector. */
 
@@ -164,7 +147,6 @@ static inline void initGCReal()
     if (!getEnv("GC_INITIAL_HEAP_SIZE")) {
         size_t size = 32 * 1024 * 1024;
 #  if HAVE_SYSCONF && defined(_SC_PAGESIZE) && defined(_SC_PHYS_PAGES)
-        size_t wanted = initialHeapSize();
         long pageSize = sysconf(_SC_PAGESIZE);
         long pages = sysconf(_SC_PHYS_PAGES);
         if (pageSize != -1) {
@@ -195,13 +177,13 @@ size_t getGCCycles()
 
 static bool gcInitialised = false;
 
-void initGC()
+void initGC(std::optional<uint64_t> initialHeapSize)
 {
     if (gcInitialised)
         return;
 
 #if NIX_USE_BOEHMGC
-    initGCReal();
+    initGCReal(initialHeapSize.value_or(EvalSettings::defaultGCInitialHeapSize));
 
     gcCyclesAfterInit = GC_get_gc_no();
 #endif
