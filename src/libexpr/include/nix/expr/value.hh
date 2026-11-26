@@ -22,10 +22,6 @@
 #include <boost/unordered/unordered_flat_map_fwd.hpp>
 #include <nlohmann/json_fwd.hpp>
 
-#if defined(__x86_64__) && defined(__SSE2__)
-#  include <emmintrin.h>
-#endif
-
 namespace nix {
 
 struct Value;
@@ -624,11 +620,7 @@ class alignas(16)
 
     using PackedPointer = typename PackedPointerTypeStruct<ptrSize>::type;
     using Payload = std::array<PackedPointer, 2>;
-#if defined(__x86_64__) && defined(__SSE2__)
-    __m128i payloadWords;
-#else
     Payload payloadWords = {};
-#endif
 
     static constexpr int discriminatorBits = 3;
     static constexpr PackedPointer discriminatorMask = (PackedPointer(1) << discriminatorBits) - 1;
@@ -672,45 +664,19 @@ class alignas(16)
         pdPairOfPointers, //< layout: Pair of pointers payload
     };
 
-#if defined(__x86_64__) && defined(__SSE2__)
-    /* Why do we even bother with hand-rolling these arch-specific intrinsics
-     * and don't use libatomic directly for 16 byte atomics? Here's why:
-     *  - https://gcc.gnu.org/legacy-ml/gcc/2018-02/msg00224.html
-     *  - https://gcc.gnu.org/bugzilla/show_bug.cgi?id=84563
-     *
-     * Basically, we don't really ever want to go through libatomic. As is
-     * so happens on x86_64 with AVX, MOVDQA/MOVAPS instructions (16-byte aligned
-     * 128-bit loads and stores) are atomic [^]. Note that
-     * these instructions are not part of AVX but rather SSE2, which is x86_64-v1.
-     * They are just not guaranteed to be atomic without AVX.
-     *
-     * For more details see:
-     *  - [^] Intel® 64 and IA-32 Architectures Software Developer’s Manual (10.1.1 Guaranteed Atomic Operations).
-     *  - https://patchwork.sourceware.org/project/gcc/patch/YhxkfzGEEQ9KHbBC@tucnak/
-     *  - https://ibraheem.ca/posts/128-bit-atomics/
-     *  - https://rigtorp.se/isatomic/
-     */
-    [[gnu::always_inline]]
-    void updatePayload(Payload payload) noexcept
-    {
-        /* This intrinsic corresponds to MOVAPS. Note that Value (and thus the first member
-           payloadWords) is 16 bytes aligned. */
-        _mm_store_si128(&payloadWords, std::bit_cast<__m128i>(payload));
-    }
+    /* Words are loaded and stored one at a time. Compilers build most
+       payloads with two 8-byte stores, and a 16-byte load of a Value
+       written that way can't be forwarded from the store buffer, which
+       costs about 20 cycles on Zen 4
 
-    [[gnu::always_inline]]
-    Payload loadPayload() const noexcept
-    {
-        /* This intrinsic corresponds to MOVDQA. Note that Value (and thus the first member
-           payloadWords) is 16 bytes aligned. */
-        __m128i res = _mm_load_si128(&payloadWords);
-        return std::bit_cast<Payload>(res);
-    }
-#else
+       Every write of a Value goes through updatePayload, including the one
+       that replaces a forced thunk. A parallel evaluator that has to
+       publish a Value atomically or in order changes only this function */
     [[gnu::always_inline]]
     void updatePayload(Payload payload) noexcept
     {
-        payloadWords = payload;
+        payloadWords[0] = payload[0];
+        payloadWords[1] = payload[1];
     }
 
     [[gnu::always_inline]]
@@ -718,7 +684,18 @@ class alignas(16)
     {
         return payloadWords;
     }
+
+    /* Keeps both words of a copy in general registers, or GCC and Clang
+       turn the copy back into one 16-byte load */
+    [[gnu::always_inline]]
+    Payload loadPayloadForCopy() const noexcept
+    {
+        PackedPointer a = payloadWords[0], b = payloadWords[1];
+#if defined(__x86_64__)
+        asm("" : "+r"(a), "+r"(b));
 #endif
+        return {a, b};
+    }
 
     template<typename T>
         requires std::is_pointer_v<T>
@@ -795,24 +772,24 @@ public:
 
     ValueStorage(const ValueStorage & other)
     {
-        updatePayload(other.loadPayload());
+        updatePayload(other.loadPayloadForCopy());
     }
 
     ValueStorage & operator=(const ValueStorage & other)
     {
-        updatePayload(other.loadPayload());
+        updatePayload(other.loadPayloadForCopy());
         return *this;
     }
 
     ValueStorage(ValueStorage && other) noexcept
     {
-        updatePayload(other.loadPayload());
+        updatePayload(other.loadPayloadForCopy());
         other.updatePayload({}); // Zero out rhs
     }
 
     ValueStorage & operator=(ValueStorage && other) noexcept
     {
-        updatePayload(other.loadPayload());
+        updatePayload(other.loadPayloadForCopy());
         other.updatePayload({}); // Zero out rhs
         return *this;
     }
