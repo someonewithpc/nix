@@ -14,6 +14,7 @@
 #include "nix/store/store-registration.hh"
 #include "nix/store/filetransfer.hh"
 #include "nix/util/finally.hh"
+#include "nix/util/file-descriptor.hh"
 #include "nix/main/loggers.hh"
 #include "nix/cmd/markdown.hh"
 #include "nix/util/memory-source-accessor.hh"
@@ -29,6 +30,8 @@
 #include "cli-config-private.hh"
 
 #include <sys/types.h>
+#include <cstring>
+#include <optional>
 #include <nlohmann/json.hpp>
 
 #ifndef _WIN32
@@ -40,6 +43,8 @@
 
 #ifdef __linux__
 #  include "nix/util/linux-namespaces.hh"
+#  include <linux/netlink.h>
+#  include <linux/rtnetlink.h>
 #endif
 
 #include "nix/util/strings.hh"
@@ -52,9 +57,90 @@ extern std::string chrootHelperName;
 void chrootHelper(int argc, char ** argv);
 #endif
 
+#ifdef __linux__
+/**
+ * The address check of `haveInternet()` from one `RTM_GETADDR` dump,
+ * which skips the link dump that `getifaddrs()` also does. Returns
+ * `std::nullopt` if netlink fails, so the caller can fall back.
+ */
+static std::optional<bool> haveNonLocalAddress()
+{
+    AutoCloseFD fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (!fd)
+        return std::nullopt;
+
+    struct
+    {
+        nlmsghdr hdr;
+        ifaddrmsg msg;
+    } req{};
+    req.hdr.nlmsg_len = sizeof(req);
+    req.hdr.nlmsg_type = RTM_GETADDR;
+    req.hdr.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    req.hdr.nlmsg_seq = 1;
+    req.msg.ifa_family = AF_UNSPEC;
+
+    sockaddr_nl kernel{};
+    kernel.nl_family = AF_NETLINK;
+    if (sendto(fd.get(), &req, sizeof(req), 0, (sockaddr *) &kernel, sizeof(kernel)) != sizeof(req))
+        return std::nullopt;
+
+    alignas(nlmsghdr) char buf[16384];
+    bool found = false;
+    while (true) {
+        auto len = recv(fd.get(), buf, sizeof(buf), 0);
+        if (len < 0) {
+            if (errno == EINTR)
+                continue;
+            return std::nullopt;
+        }
+        for (auto h = (nlmsghdr *) buf; NLMSG_OK(h, (size_t) len); h = NLMSG_NEXT(h, len)) {
+            if (h->nlmsg_type == NLMSG_DONE)
+                return found;
+            if (h->nlmsg_type == NLMSG_ERROR)
+                return std::nullopt;
+            if (h->nlmsg_type != RTM_NEWADDR || found)
+                continue;
+            auto ifa = (ifaddrmsg *) NLMSG_DATA(h);
+            /* getifaddrs() reports IFA_LOCAL as the address when there
+               is one, and IFA_ADDRESS otherwise. */
+            void * addr = nullptr;
+            size_t addrLen = 0;
+            auto rtaLen = IFA_PAYLOAD(h);
+            for (auto rta = IFA_RTA(ifa); RTA_OK(rta, rtaLen); rta = RTA_NEXT(rta, rtaLen)) {
+                if (rta->rta_type == IFA_LOCAL || (rta->rta_type == IFA_ADDRESS && !addr)) {
+                    addr = RTA_DATA(rta);
+                    addrLen = RTA_PAYLOAD(rta);
+                }
+            }
+            if (!addr)
+                continue;
+            if (ifa->ifa_family == AF_INET && addrLen >= sizeof(in_addr)) {
+                in_addr a;
+                memcpy(&a, addr, sizeof(a));
+                if (ntohl(a.s_addr) != INADDR_LOOPBACK)
+                    found = true;
+            } else if (ifa->ifa_family == AF_INET6 && addrLen >= sizeof(in6_addr)) {
+                in6_addr a;
+                memcpy(&a, addr, sizeof(a));
+                if (!IN6_IS_ADDR_LOOPBACK(&a) && !IN6_IS_ADDR_LINKLOCAL(&a))
+                    found = true;
+            }
+        }
+    }
+}
+#endif
+
 /* Check if we have a non-loopback/link-local network interface. */
 static bool haveInternet()
 {
+#ifdef __linux__
+    if (auto found = haveNonLocalAddress()) {
+        if (*found)
+            return true;
+        return haveNetworkProxyConnection();
+    }
+#endif
 #ifndef _WIN32
     struct ifaddrs * addrs;
 
