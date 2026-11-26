@@ -3273,17 +3273,19 @@ bool EvalState::eqValues(Value & v1, Value & v2, const PosIdx pos, std::string_v
     if (&v1 == &v2)
         return true;
 
+    auto t1 = v1.type(), t2 = v2.type();
+
     // Special case type-compatibility between float and int
-    if (v1.type() == nInt && v2.type() == nFloat)
+    if (t1 == nInt && t2 == nFloat)
         return v1.integer().value == v2.fpoint();
-    if (v1.type() == nFloat && v2.type() == nInt)
+    if (t1 == nFloat && t2 == nInt)
         return v1.fpoint() == v2.integer().value;
 
     // All other types are not compatible with each other.
-    if (v1.type() != v2.type())
+    if (t1 != t2)
         return false;
 
-    switch (v1.type()) {
+    switch (t1) {
     case nInt:
         return v1.integer() == v2.integer();
 
