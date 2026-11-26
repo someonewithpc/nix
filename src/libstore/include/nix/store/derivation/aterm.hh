@@ -147,6 +147,16 @@ std::string unparseMaskedHead(
     bool supportWindowsStoreDir = defaultSupportWindowsStoreDir);
 
 /**
+ * `unparseMaskedHead` without `maskOutputs`, from what it gave with it:
+ * the input derivations are the same
+ */
+std::string unparseMaskedHeadFrom(
+    const StoreDirConfig & store,
+    const Full & drv,
+    std::string_view outputsMasked,
+    bool supportWindowsStoreDir = defaultSupportWindowsStoreDir);
+
+/**
  * Read a derivation from a file.
  */
 Full parse(

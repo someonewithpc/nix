@@ -74,6 +74,7 @@ Instantiated instantiate(
 
     std::string key;
     Repeats::Entry * repeat = nullptr;
+    std::string outputsMasked;
 
     std::optional<std::string_view> json;
     std::string jsonFromDrv;
@@ -93,7 +94,8 @@ Instantiated instantiate(
 
     if (fillIn && maskedInputs) {
         HashSink sink{HashAlgorithm::SHA256};
-        sink(unparseMaskedHead(store, drv, *maskedInputs, /*maskOutputs=*/true));
+        outputsMasked = unparseMaskedHead(store, drv, *maskedInputs, /*maskOutputs=*/true);
+        sink(outputsMasked);
         tail.write(sink, [](std::string_view) { return std::string_view{}; });
         auto drvHash = sink.finish().hash;
 
@@ -145,7 +147,8 @@ Instantiated instantiate(
     std::optional<Hash> maskedHash;
     Hash hash(HashAlgorithm::SHA256);
     if (maskedInputs && !type(drv).isFixed() && inputAddressed()) {
-        auto maskedHead = unparseMaskedHead(store, drv, *maskedInputs, /*maskOutputs=*/false);
+        auto maskedHead = outputsMasked.empty() ? unparseMaskedHead(store, drv, *maskedInputs, /*maskOutputs=*/false)
+                                                : unparseMaskedHeadFrom(store, drv, outputsMasked);
         StringSink sink;
         sink.s.reserve(head.size() + tail.text.size() + 1024);
         if (wantContents)

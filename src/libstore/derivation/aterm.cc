@@ -806,14 +806,12 @@ static void unparseOutput(
 }
 
 /**
- * Everything before the input sources: the outputs and the input
- * derivations. With `maskOutputs`, every output is printed as `Deferred`.
+ * The start of the ATerm up to the input derivations
  */
-static void unparseHead(
+static void unparseOutputsPart(
     std::string & s,
     const StoreDirConfig & store,
     const auto & outputs,
-    const auto & inputDrvs,
     std::string_view drvName,
     bool dynDrvDep,
     bool maskOutputs,
@@ -847,6 +845,23 @@ static void unparseHead(
         });
 
     s += ',';
+}
+
+/**
+ * Everything before the input sources: the outputs and the input
+ * derivations. With `maskOutputs`, every output is printed as `Deferred`.
+ */
+static void unparseHead(
+    std::string & s,
+    const StoreDirConfig & store,
+    const auto & outputs,
+    const auto & inputDrvs,
+    std::string_view drvName,
+    bool dynDrvDep,
+    bool maskOutputs,
+    bool supportWindowsStoreDir)
+{
+    unparseOutputsPart(s, store, outputs, drvName, dynDrvDep, maskOutputs, supportWindowsStoreDir);
     printMap(
         s,
         inputDrvs,
@@ -989,6 +1004,19 @@ std::string unparseMaskedHead(
 {
     std::string s;
     unparseHead(s, store, drv.outputs, inputDrvs, drv.name, false, maskOutputs, supportWindowsStoreDir);
+    return s;
+}
+
+std::string unparseMaskedHeadFrom(
+    const StoreDirConfig & store, const Full & drv, std::string_view outputsMasked, bool supportWindowsStoreDir)
+{
+    std::string masked;
+    unparseOutputsPart(masked, store, drv.outputs, drv.name, false, true, supportWindowsStoreDir);
+    assert(outputsMasked.starts_with(masked));
+    std::string s;
+    s.reserve(outputsMasked.size() + 128 * drv.outputs.size());
+    unparseOutputsPart(s, store, drv.outputs, drv.name, false, false, supportWindowsStoreDir);
+    s.append(outputsMasked.substr(masked.size()));
     return s;
 }
 
