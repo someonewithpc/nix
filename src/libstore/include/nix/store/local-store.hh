@@ -457,6 +457,22 @@ public:
 
     void vacuumDB();
 
+    /**
+     * Let go of the shared lock that keeps the database schema from being
+     * upgraded, for a process that opened the store ahead of use and may
+     * sit idle for long. Call `reacquireSchemaLock` before using the
+     * store again.
+     */
+    void releaseSchemaLock();
+
+    /**
+     * Take the lock back, waiting like opening the store does.
+     *
+     * @return Whether the schema is still the one this object opened. If
+     * not, the store must be opened again.
+     */
+    bool reacquireSchemaLock();
+
     void addSignatures(const StorePath & storePath, const std::set<Signature> & sigs) override;
 
     /**

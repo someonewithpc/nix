@@ -504,6 +504,24 @@ bool LocalStoreConfig::getReadOnly() const
     return readOnly.get() || StoreConfig::getReadOnly();
 }
 
+void LocalStore::releaseSchemaLock()
+{
+    if (!config->readOnly)
+        lockFile(globalLock.get(), ltNone, false);
+}
+
+bool LocalStore::reacquireSchemaLock()
+{
+    if (config->readOnly)
+        return true;
+    if (!lockFile(globalLock.get(), ltRead, false)) {
+        printInfo("waiting for the big Nix store lock...");
+        lockFile(globalLock.get(), ltRead, true);
+    }
+    auto state(_state->lock());
+    return getSchema() == nixSchemaVersion && !upgradeDBSchema(*state, true);
+}
+
 int LocalStore::getSchema()
 {
     int curSchema = 0;
