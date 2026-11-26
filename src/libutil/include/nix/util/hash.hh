@@ -7,6 +7,9 @@
 #include "nix/util/file-system.hh"
 #include "nix/util/json-impls.hh"
 
+#include <array>
+#include <string_view>
+
 namespace nix {
 
 MakeError(BadHash, Error);
@@ -159,6 +162,18 @@ Hash newHashAllowEmpty(std::string_view hashStr, std::optional<HashAlgorithm> ha
  */
 Hash hashString(
     HashAlgorithm ha, std::string_view s, const ExperimentalFeatureSettings & xpSettings = experimentalFeatureSettings);
+
+/**
+ * A message given as two parts, hashed as their concatenation
+ */
+using SplitMessage = std::array<std::string_view, 2>;
+
+/**
+ * The SHA-256 hashes of two messages. Where the CPU has the SHA
+ * extensions both go through at once, which is faster than one after
+ * the other because the rounds of one message depend on each other
+ */
+std::array<Hash, 2> hashStringsSHA256(const SplitMessage & a, const SplitMessage & b);
 
 /**
  * Compute the hash of the given file, hashing its contents directly.

@@ -134,8 +134,32 @@ Instantiated instantiate(
         res.references.insert(input.getBaseStorePath());
 
     auto head = unparseHead(store, drv, inputs);
+
+    auto inputAddressed = [&] {
+        return std::ranges::all_of(
+            drv.outputs, [](auto & o) { return std::holds_alternative<Output::InputAddressed>(o.second.raw); });
+    };
+
+    /* The stored ATerm and the one for dependents differ in the head
+       only, and hash faster together */
+    std::optional<Hash> maskedHash;
     Hash hash(HashAlgorithm::SHA256);
-    if (wantContents) {
+    if (maskedInputs && !type(drv).isFixed() && inputAddressed()) {
+        auto maskedHead = unparseMaskedHead(store, drv, *maskedInputs, /*maskOutputs=*/false);
+        StringSink sink;
+        sink.s.reserve(head.size() + tail.text.size() + 1024);
+        if (wantContents)
+            sink(head);
+        tail.write(sink, envValue);
+        std::string_view filledTail = sink.s;
+        if (wantContents) {
+            res.contents = std::move(sink.s);
+            filledTail = std::string_view{res.contents}.substr(head.size());
+        }
+        auto hashes = hashStringsSHA256({head, filledTail}, {maskedHead, filledTail});
+        hash = hashes[0];
+        maskedHash = hashes[1];
+    } else if (wantContents) {
         StringSink sink;
         sink.s.reserve(head.size() + tail.text.size() + 1024);
         sink(head);
@@ -153,10 +177,11 @@ Instantiated instantiate(
 
     /* As `masked::hashInput`, which would render the input-masked ATerm
        from scratch. */
-    if (type(drv).isFixed())
+    if (maskedHash)
+        res.hash = *maskedHash;
+    else if (type(drv).isFixed())
         res.hash = masked::hashInput(store, readDerivation, drv);
-    else if (std::ranges::all_of(
-                 drv.outputs, [](auto & o) { return std::holds_alternative<Output::InputAddressed>(o.second.raw); })) {
+    else if (inputAddressed()) {
         if (!maskedInputs)
             maskedInputs = masked::maskInputs(store, readDerivation, inputs, drv.name);
         if (maskedInputs) {

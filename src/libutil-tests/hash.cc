@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <random>
+
 #include "nix/util/hash.hh"
 #include "nix/util/tests/json-characterization.hh"
 
@@ -119,6 +121,25 @@ TEST(hashString, testKnownSHA256Hashes2)
     ASSERT_EQ(
         hash.to_string(HashFormat::Base16, true),
         "sha256:248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+}
+
+TEST(hashStringsSHA256, matchesHashString)
+{
+    std::mt19937 rng(42);
+    std::string data(20000, '\0');
+    for (auto & c : data)
+        c = static_cast<char>(rng());
+    std::vector<size_t> sizes{0, 1, 55, 56, 63, 64, 65, 119, 120, 128, 1000, 4096, 19999};
+    for (int i = 0; i < 200; ++i)
+        sizes.push_back(rng() % data.size());
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        size_t na = sizes[i], nb = sizes[(i * 7 + 3) % sizes.size()];
+        size_t sa = na ? rng() % (na + 1) : 0, sb = nb ? rng() % (nb + 1) : 0;
+        std::string_view a{data.data(), na}, b{data.data() + (data.size() - nb), nb};
+        auto [ha, hb] = hashStringsSHA256({a.substr(0, sa), a.substr(sa)}, {b.substr(0, sb), b.substr(sb)});
+        ASSERT_EQ(ha, hashString(HashAlgorithm::SHA256, a)) << na << " split at " << sa;
+        ASSERT_EQ(hb, hashString(HashAlgorithm::SHA256, b)) << nb << " split at " << sb;
+    }
 }
 
 TEST(hashString, testKnownSHA512Hashes1)
