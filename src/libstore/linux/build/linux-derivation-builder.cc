@@ -243,6 +243,8 @@ static void setupLandlock()
 
 #endif
 
+static std::atomic_flag openTreeUnsupported{};
+
 static void doBind(
     const std::filesystem::path & source,
     Descriptor chrootRootDirFd,
@@ -277,7 +279,6 @@ static void doBind(
     };
 
     auto bindMount = [&](Descriptor sourceFd, Descriptor destFd) {
-        static std::atomic_flag openTreeUnsupported{};
         if (openTreeUnsupported.test())
             return fallbackBindMount(sourceFd, destFd);
 
@@ -392,6 +393,64 @@ static void doBind(
             throw SysError("creating regular file %s", PathFmt(chrootRootDirPath / target));
         bindMount(sourceFd.get(), destFd.get());
     }
+}
+
+/**
+ * doBind for a directory directly under the store, relative to open
+ * descriptors of the real and the chroot store directories. That takes 5
+ * syscalls where doBind takes 13. Returns false without side effects
+ * that doBind would notice when doBind has to handle the path
+ */
+static bool bindStoreDir(
+    Descriptor realStoreFd,
+    Descriptor chrootStoreFd,
+    const std::filesystem::path & name,
+    const std::filesystem::path & source,
+    const std::filesystem::path & chrootTarget)
+{
+    if (openTreeUnsupported.test())
+        return false;
+
+    struct stat st;
+    if (::fstatat(realStoreFd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == -1 || !S_ISDIR(st.st_mode))
+        return false;
+
+    AutoCloseFD treeFd = ::open_tree(
+        realStoreFd, name.c_str(), OPEN_TREE_CLONE | AT_RECURSIVE | OPEN_TREE_CLOEXEC | AT_SYMLINK_NOFOLLOW);
+    if (!treeFd) {
+        if (errno == ENOSYS)
+            openTreeUnsupported.test_and_set();
+        return false;
+    }
+
+    /* As in doBind, let the umask restrict the permissions. An existing
+       entry is left to doBind */
+    if (::mkdirat(chrootStoreFd, name.c_str(), 0777) == -1)
+        return false;
+
+    debug("bind mounting %1% to %2%", PathFmt(source), PathFmt(chrootTarget));
+
+    if (::move_mount(treeFd.get(), "", chrootStoreFd, name.c_str(), MOVE_MOUNT_F_EMPTY_PATH) == -1)
+        throw SysError("bind mount from %1% to %2% failed", PathFmt(source), PathFmt(chrootTarget));
+
+    return true;
+}
+
+/**
+ * Open a directory under `dirFd` without following symlinks in any
+ * component, as doBind walks it
+ */
+static AutoCloseFD openDirNoFollow(Descriptor dirFd, const std::filesystem::path & relPath)
+{
+    AutoCloseFD fd;
+    for (auto & p : relPath) {
+        if (p.empty() || p == "." || p == "..")
+            return {};
+        fd = ::openat(fd ? fd.get() : dirFd, p.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (!fd)
+            return {};
+    }
+    return fd;
 }
 
 static const std::filesystem::path procPath = "/proc";
@@ -815,12 +874,33 @@ void ChrootLinuxDerivationBuilder::enterChroot()
     if (!chrootRootDirFd)
         throw SysError("opening directory %s", PathFmt(chrootRootDir));
 
+    /* Store paths that are directories go in through descriptors of
+       both store directories. Opened after the bind mount of the
+       chroot's store above, so that mounts land on it */
+    std::filesystem::path storeDir = store->storeDir;
+    auto realStoreDir = store->getRealStoreDir();
+    AutoCloseFD realStoreFd = ::open(realStoreDir.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+    AutoCloseFD chrootStoreFd =
+        realStoreFd ? openDirNoFollow(chrootRootDirFd.get(), storeDir.relative_path()) : AutoCloseFD{};
+
     /* Bind-mount all the directories from the "host"
        filesystem that we want in the chroot
        environment. */
     for (auto & i : pathsInChroot) {
         if (i.second.source == "/proc")
             continue; // backwards compatibility
+        if (chrootStoreFd) {
+            auto name = i.first.filename();
+            if (!name.empty() && name != "." && name != ".." && i.first.parent_path() == storeDir
+                && i.second.source.parent_path() == realStoreDir && i.second.source.filename() == name
+                && bindStoreDir(
+                    realStoreFd.get(),
+                    chrootStoreFd.get(),
+                    name,
+                    i.second.source,
+                    chrootRootDir / i.first.relative_path()))
+                continue;
+        }
 #if HAVE_EMBEDDED_SANDBOX_SHELL
         if (i.second.source == "__embedded_sandbox_shell__") {
             static constexpr unsigned char sh[] = {
