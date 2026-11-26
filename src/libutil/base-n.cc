@@ -11,11 +11,13 @@ constexpr static const std::array<char, 16> base16Chars = "0123456789abcdef"_arr
 std::string base16::encode(std::span<const std::byte> b)
 {
     std::string buf;
-    buf.reserve(b.size() * 2);
-    for (size_t i = 0; i < b.size(); i++) {
-        buf.push_back(base16Chars[(uint8_t) b.data()[i] >> 4]);
-        buf.push_back(base16Chars[(uint8_t) b.data()[i] & 0x0f]);
-    }
+    buf.resize_and_overwrite(b.size() * 2, [&](char * out, size_t n) {
+        for (size_t i = 0; i < b.size(); i++) {
+            out[2 * i] = base16Chars[(uint8_t) b.data()[i] >> 4];
+            out[2 * i + 1] = base16Chars[(uint8_t) b.data()[i] & 0x0f];
+        }
+        return n;
+    });
     return buf;
 }
 

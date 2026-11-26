@@ -67,28 +67,41 @@ std::strong_ordering Hash::operator<=>(const Hash & h) const noexcept
 
 std::string Hash::to_string(HashFormat hashFormat, bool includeAlgo) const
 {
-    std::string s;
-    if (hashFormat == HashFormat::SRI || includeAlgo) {
-        s += printHashAlgo(algo);
-        s += hashFormat == HashFormat::SRI ? '-' : ':';
-    }
+    assert(hashSize);
     const auto bytes = std::as_bytes(std::span<const uint8_t>{&hash[0], hashSize});
+    std::string_view algoName;
+    if (hashFormat == HashFormat::SRI || includeAlgo)
+        algoName = printHashAlgo(algo);
+    size_t prefix = algoName.empty() ? 0 : algoName.size() + 1;
     switch (hashFormat) {
-    case HashFormat::Base16:
-        assert(hashSize);
-        s += base16::encode(bytes);
-        break;
+    case HashFormat::Base16: {
+        static constexpr char digits[] = "0123456789abcdef";
+        std::string s;
+        s.resize_and_overwrite(prefix + 2 * hashSize, [&](char * out, size_t n) {
+            if (prefix) {
+                memcpy(out, algoName.data(), algoName.size());
+                out[algoName.size()] = ':';
+                out += prefix;
+            }
+            for (unsigned int i = 0; i < hashSize; ++i) {
+                out[2 * i] = digits[hash[i] >> 4];
+                out[2 * i + 1] = digits[hash[i] & 0x0f];
+            }
+            return n;
+        });
+        return s;
+    }
     case HashFormat::Nix32:
-        assert(hashSize);
-        s += BaseNix32::encode(bytes);
-        break;
+        if (!prefix)
+            return BaseNix32::encode(bytes);
+        return std::string{algoName} + ':' + BaseNix32::encode(bytes);
     case HashFormat::Base64:
     case HashFormat::SRI:
-        assert(hashSize);
-        s += base64::encode(bytes);
         break;
     }
-    return s;
+    if (!prefix)
+        return base64::encode(bytes);
+    return std::string{algoName} + (hashFormat == HashFormat::SRI ? '-' : ':') + base64::encode(bytes);
 }
 
 Hash Hash::dummy(HashAlgorithm::SHA256);

@@ -78,7 +78,9 @@ to match.
 StorePath StoreDirConfig::makeStorePath(std::string_view type, std::string_view hash, std::string_view name) const
 {
     /* e.g., "source:sha256:1abc...:/nix/store:foo.tar.gz" */
-    auto s = std::string(type) + ":" + std::string(hash) + ":" + storeDir + ":" + std::string(name);
+    std::string s;
+    s.reserve(type.size() + hash.size() + storeDir.size() + name.size() + 3);
+    s.append(type).append(1, ':').append(hash).append(1, ':').append(storeDir).append(1, ':').append(name);
     auto h = compressHash(hashString(HashAlgorithm::SHA256, s), 20);
     return StorePath(h, name);
 }
@@ -90,7 +92,10 @@ StorePath StoreDirConfig::makeStorePath(std::string_view type, const Hash & hash
 
 StorePath StoreDirConfig::makeOutputPath(std::string_view id, const Hash & hash, std::string_view name) const
 {
-    return makeStorePath("output:" + std::string{id}, hash, outputPathName(name, id));
+    std::string type;
+    type.reserve(7 + id.size());
+    type.append("output:").append(id);
+    return makeStorePath(type, hash, outputPathName(name, id));
 }
 
 /* Stuff the references (if any) into the type.  This is a bit

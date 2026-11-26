@@ -26,15 +26,16 @@ std::string BaseNix32::encode(std::span<const std::byte> bs)
     assert(len);
 
     std::string s;
-    s.reserve(len);
-
-    for (int n = (int) len - 1; n >= 0; n--) {
-        unsigned int b = n * 5;
-        unsigned int i = b / 8;
-        unsigned int j = b % 8;
-        std::byte c = (bs.data()[i] >> j) | (i >= bs.size() - 1 ? std::byte{0} : bs.data()[i + 1] << (8 - j));
-        s.push_back(characters[uint8_t(c & std::byte{0x1f})]);
-    }
+    s.resize_and_overwrite(len, [&](char * out, size_t) {
+        for (int n = (int) len - 1; n >= 0; n--) {
+            unsigned int b = n * 5;
+            unsigned int i = b / 8;
+            unsigned int j = b % 8;
+            std::byte c = (bs.data()[i] >> j) | (i >= bs.size() - 1 ? std::byte{0} : bs.data()[i + 1] << (8 - j));
+            *out++ = characters[uint8_t(c & std::byte{0x1f})];
+        }
+        return len;
+    });
 
     return s;
 }

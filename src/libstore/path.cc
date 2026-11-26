@@ -60,8 +60,10 @@ StorePath::StorePath(std::string_view _baseName)
 }
 
 StorePath::StorePath(const Hash & hash, std::string_view _name)
-    : baseName((hash.to_string(HashFormat::Nix32, false) + "-").append(std::string(_name)))
+    : baseName(hash.to_string(HashFormat::Nix32, false))
 {
+    baseName.reserve(baseName.size() + 1 + _name.size());
+    baseName.append(1, '-').append(_name);
     checkPathName(baseName, name());
 }
 
