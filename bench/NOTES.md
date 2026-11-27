@@ -915,6 +915,48 @@ and fetchers unit tests, without `HTTPS_PROXY`: 192 passed, 3 failed, 6
 skipped. The 3 are `build-remote-trustless-should-{pass-2,pass-3,fail-0}`,
 the "File name too long" lock file of long worktree paths seen before
 
+### fe-mem landing check, 2026-11-27
+
+Rebased onto fast-eval with fe-io-quick (13932b00e), built, and gated:
+`meson test` nix-expr-tests, nix-util-tests, lang, lang-gc, gc-initial-heap-size,
+config, eval, flakes, remote-store gave 9 passed, 0 failed, 1 skipped (lang-gc,
+exit 77). T0 `-s all`: 0 of 1507 cases differ
+
+Held back because of the first commit's effect on beryllium. The system nix.conf
+has `gc-initial-heap-size = 2G`, which this fix applies for the first time.
+Interleaved medians on a quiet machine, `work/scratch/land-1/ab.py` in the
+fast-eval worktree (t2 is the system extended with `pkgs.hello`, writing):
+
+| Run | fe-io-quick | fe-mem (2G applies) | fe-mem at 1G |
+|---|---|---|---|
+| t2, 5 runs | 44.54 G, 4.97 s, 1691 MB | 41.51 G, 5.33 s, 2030 MB | 44.55 G, 5.08 s, 1576 MB |
+| system eval, writing, 5 runs | 44.78 G, 4.99 s, 1683 MB | 41.70 G, 5.32 s, 2053 MB | 44.78 G, 5.13 s, 1580 MB |
+| system eval, read-only, 3 runs | 43.78 G, 4.01 s, 1677 MB | 40.72 G, 4.21 s, 2033 MB | 43.78 G, 4.05 s, 1543 MB |
+
+The 2G heap saves 6.8% of instructions but adds 20% peak RSS and about 7% wall
+time, mostly sys time for the bigger heap's page faults. mimalloc without THP
+advice and divisor 2 (the 1G column) cost the same instructions, 7% less RSS
+and 1 to 2% more wall, which is within noise here. Their gains in the commits
+were measured at load 30 to 90, where THP compaction stalls
+
+Rerun on 2026-12-02, 12 interleaved runs per size through `NIX_CONFIG`
+(`--option` comes too late, `initGC` runs before the command line is parsed):
+
+| Heap | wall | user / sys | instructions:u | faults | peak RSS | GCs |
+|---|---|---|---|---|---|---|
+| 1G | 5.53 s | 4.82 / 0.93 s | 45.25 G | 384 k | 1505 MB | 2 |
+| 1536M | 5.70 s | 4.40 / 1.13 s | 41.90 G | 493 k | 1934 MB | 1 |
+| 2G | 5.74 s | 4.32 / 1.13 s | 41.94 G | 496 k | 1933 MB | 1 |
+
+The bigger heap skips one collection, whose marking ran on the parallel marker
+threads, so the saved CPU doesn't shorten the eval. Its 112 k extra first-touch
+faults land on the main thread and are the whole wall gap. Cache and TLB misses
+drop at 2G, so locality isn't the cause. Stock mimalloc at 2G gave sys 1.89 s
+and wall 6.12 s against 1.09 s and 5.74 s, so the no-THP commit helps
+
+Owner decision: land all of fe-mem and drop the 2G line from /etc/nixos, so
+beryllium keeps the 1G default
+
 ## Left to do
 
 - Decide on mimalloc eager commit, which is most of the memory the
