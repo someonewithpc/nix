@@ -4022,7 +4022,28 @@ static void prim_elem(EvalState & state, CallSite callSite, Value * const * args
 {
     bool res = false;
     state.forceList(*args[1], noPos, "while evaluating the second argument passed to builtins.elem");
-    for (auto elem : args[1]->listView())
+    auto list = args[1]->listView();
+
+    /* What eqValues does for a string needle, with its call depth taken
+       once: it forces the needle, then the element */
+    if (list.size() != 0) {
+        auto _level = state.addCallDepth(noPos);
+        state.forceValue(*args[0], noPos);
+        if (args[0]->type() == nString) {
+            auto needle = args[0]->string_view();
+            for (auto elem : list) {
+                state.forceValue(*elem, noPos);
+                if (elem->type() == nString && elem->string_view() == needle) {
+                    res = true;
+                    break;
+                }
+            }
+            v.mkBool(res);
+            return;
+        }
+    }
+
+    for (auto elem : list)
         if (state.eqValues(
                 *args[0], *elem, noPos, "while searching for the presence of the given element in the list")) {
             res = true;
