@@ -3355,30 +3355,85 @@ static RegisterPrimOp primop_isAttrs({
     .impl = prim_isAttrs,
 });
 
+namespace {
+
+/* Most removeAttrs calls pass the same list value every time, from a few
+   call sites in nixpkgs and the module system. An entry holds the list's
+   element array, keeping it alive, so a hit means the same, already forced
+   elements */
+struct RemoveAttrsCacheEntry
+{
+    Value * const * elems = nullptr;
+    size_t size = 0;
+    const SymbolTable * symbols = nullptr;
+    std::vector<Symbol> names;
+};
+
+} // namespace
+
 static void prim_removeAttrs(EvalState & state, CallSite callSite, Value * const * args, Value & v)
 {
     state.forceAttrs(*args[0], noPos, "while evaluating the first argument passed to builtins.removeAttrs");
     state.forceList(*args[1], noPos, "while evaluating the second argument passed to builtins.removeAttrs");
 
-    /* Get the attribute names to be removed.
-       We keep them as Attrs instead of Symbols so std::set_difference
-       can be used to remove them from attrs[0]. */
-    // 64: large enough to fit the attributes of a derivation
-    boost::container::small_vector<Attr, 64> names;
-    names.reserve(args[1]->listSize());
-    for (auto elem : args[1]->listView()) {
-        state.forceStringNoCtx(
-            *elem, noPos, "while evaluating the values of the second argument passed to builtins.removeAttrs");
-        names.emplace_back(state.symbols.create(elem->string_view()), nullptr);
+    thread_local std::vector<RemoveAttrsCacheEntry, traceable_allocator<RemoveAttrsCacheEntry>> cache(256);
+
+    auto list = args[1]->listView();
+    RemoveAttrsCacheEntry * entry = nullptr;
+    /* A list of up to two elements is stored in its Value, so its view has no
+       stable address */
+    if (list.size() > 2) {
+        entry = &cache[(reinterpret_cast<uintptr_t>(list.data()) >> 4) & 255];
+        if (entry->elems != list.data() || entry->size != list.size() || entry->symbols != &state.symbols)
+            entry->elems = nullptr;
     }
-    std::sort(names.begin(), names.end());
+
+    // 64: large enough to fit the attributes of a derivation
+    boost::container::small_vector<Symbol, 64> localNames;
+    std::span<const Symbol> names;
+    if (entry && entry->elems)
+        names = entry->names;
+    else {
+        localNames.reserve(list.size());
+        for (auto elem : list) {
+            state.forceStringNoCtx(
+                *elem, noPos, "while evaluating the values of the second argument passed to builtins.removeAttrs");
+            localNames.push_back(state.symbols.create(elem->string_view()));
+        }
+        std::sort(localNames.begin(), localNames.end());
+        localNames.erase(std::unique(localNames.begin(), localNames.end()), localNames.end());
+        if (entry) {
+            entry->names.assign(localNames.begin(), localNames.end());
+            entry->elems = list.data();
+            entry->size = list.size();
+            entry->symbols = &state.symbols;
+        }
+        names = localNames;
+    }
+
+    auto & attrs0 = *args[0]->attrs();
+    size_t present = 0;
+    for (auto name : names)
+        if (attrs0.get(name))
+            present++;
 
     /* Copy all attributes not in that set.  Note that we don't need
        to sort v.attrs because it's a subset of an already sorted
        vector. */
-    auto attrs = state.buildBindings(args[0]->attrs()->size());
-    std::set_difference(
-        args[0]->attrs()->begin(), args[0]->attrs()->end(), names.begin(), names.end(), std::back_inserter(attrs));
+    auto attrs = state.buildBindings(attrs0.size() - present);
+    if (present == 0)
+        for (auto & a : attrs0)
+            attrs.insert(a);
+    else
+        std::set_difference(
+            attrs0.begin(),
+            attrs0.end(),
+            names.begin(),
+            names.end(),
+            std::back_inserter(attrs),
+            overloaded{
+                [](const Attr & a, Symbol b) { return a.name < b; },
+                [](Symbol a, const Attr & b) { return a < b.name; }});
     v.mkAttrs(attrs.alreadySorted());
 }
 
