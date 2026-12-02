@@ -988,6 +988,36 @@ dry run of figlet's closure 1.29 s to 0.33 s, substituting figlet alone 536 to
 334 ms. Same output and the same chosen cache. Target 2 eval unchanged (41.64
 G, 5.18 s both)
 
+### fe-drv landing check, 2026-12-02
+
+Rebased onto fast-eval. Two conflicts, both with fe-daemon: `~RemoteStore`
+now stops the writer thread, then waits for the connection opened ahead, and
+`inputMasked` reads the in-memory memo in place and falls back to the
+persistent drv-hash memo. Gates: nix-store-tests, nix-util-tests and
+nix-expr-tests 3 passed; functional suites main, ca and dyn-drv 169 passed,
+0 failed, 7 skipped (exit 77). T0 `-s all`: 0 of 1507 cases differ. The
+beryllium system drvPath matches base
+
+TSan build (`build.sh tsan`): a client writing 3,000 chained derivations with
+text inputs through a private daemon, new and then all valid, and the
+functional tests derivation-write-errors and remote-store gave no reports.
+TSan aborts forking daemons unless `die_after_fork=0`
+
+Against the fe-build tip build, `work/scratch/land-2/` in the fast-eval
+worktree, interleaved medians:
+
+| Run | tip | fe-drv |
+|---|---|---|
+| system eval, read-only, 5 runs | 40.82 G, 4.35 s, 2004 MB | 37.64 G, 4.28 s, 2017 MB |
+| hello, read-only, 15 runs | 0.635 G, 135 ms | 0.608 G, 130 ms |
+| t2 with a new package, private daemon, 5 runs | 41.63 G, 4.77 s | 38.42 G, 4.21 s |
+| system eval, all written, private daemon, 5 runs | 41.82 G, 4.60 s | 38.59 G, 4.18 s |
+
+The daemon runs (`drv-daemon.sh`) use a tip daemon on fe-build's mirror
+store; the system daemon was left alone. Peak RSS in write mode, one run each:
+t2 2012 to 2001 MB, system 1961 to 2003 MB. A write-mode eval that queues 512
+derivations now opens a second daemon connection for the writer thread
+
 ## Left to do
 
 - Decide on mimalloc eager commit, which is most of the memory the
