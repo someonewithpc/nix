@@ -3171,10 +3171,8 @@ static void prim_attrNames(EvalState & state, CallSite callSite, Value * const *
 
     auto list = state.buildList(args[0]->attrs()->size());
 
-    for (const auto & [n, i] : enumerate(*args[0]->attrs()))
-        list[n] = Value::toPtr(state.symbols[i.name]);
-
-    std::sort(list.begin(), list.end(), [](Value * v1, Value * v2) { return v1->string_view() < v2->string_view(); });
+    for (const auto & [n, i] : enumerate(args[0]->attrs()->lexicographicOrder(state.symbols)))
+        list[n] = Value::toPtr(state.symbols[i->name]);
 
     v.mkList(list);
 }
@@ -3200,16 +3198,8 @@ static void prim_attrValues(EvalState & state, CallSite callSite, Value * const 
 
     auto list = state.buildList(args[0]->attrs()->size());
 
-    for (const auto & [n, i] : enumerate(*args[0]->attrs()))
-        list[n] = (Value *) &i;
-
-    std::sort(list.begin(), list.end(), [&](Value * v1, Value * v2) {
-        std::string_view s1 = state.symbols[((Attr *) v1)->name], s2 = state.symbols[((Attr *) v2)->name];
-        return s1 < s2;
-    });
-
-    for (auto & v : list)
-        v = ((Attr *) v)->value;
+    for (const auto & [n, i] : enumerate(args[0]->attrs()->lexicographicOrder(state.symbols)))
+        list[n] = i->value;
 
     v.mkList(list);
 }
