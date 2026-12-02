@@ -957,6 +957,37 @@ and wall 6.12 s against 1.09 s and 5.74 s, so the no-THP commit helps
 Owner decision: land all of fe-mem and drop the 2G line from /etc/nixos, so
 beryllium keeps the 1G default
 
+### fe-build landing check, 2026-12-02
+
+Rebased onto fast-eval c53c257ad with no conflicts. Gates: nix-store-tests and
+nix-util-tests 2 passed; functional suites main, ca and local-overlay-store 169
+passed, 0 failed, 7 skipped (exit 77). T0 `-s all`: 0 of 1507 cases differ. The
+beryllium system drvPath matches base
+
+Build side, `work/scratch/land-2/` in the fast-eval worktree, medians of 3
+interleaved runs on the mirror store of the 13 switch builds (`b13.sh`). "Root"
+runs Nix as root of a user namespace with the nixbld users, the only setup
+where the stub reuse applies (beryllium's daemon builds)
+
+| Run | tip | fe-build |
+|---|---|---|
+| 13 builds, rootless | 7.53 s task, 7.36 s wall, 21.57 G | 7.31 s, 7.02 s, 22.00 G |
+| 13 builds, root | 7.84 s task, 7.70 s wall, 21.58 G | 6.70 s, 6.56 s, 22.11 G |
+| one build, 2,216 inputs, fresh process | 221 ms task, 277 ms wall, 512 M | 159 ms, 215 ms, 317 M |
+
+Outputs (NAR hash, size, references) are identical across all 18 runs. As
+root, mkdirat drops from 32,858 to 8,343 and unlinkat from 35,200 to 10,675,
+and no `.chroot` or `.chroot.spare` directory is left after the process exits.
+Instructions rise by 0.43 G over 13 builds: the recursive CTE costs about 1 G
+against 0.7 G for the walk it replaces once the path info cache is warm, and
+the bind changes add about 0.27 G of path handling. CPU time still drops, and a
+build without the SQL commit was 30 to 100 ms slower than with it
+
+Substituters (`subst.sh`, beryllium's three, fresh narinfo cache, 8 rounds):
+dry run of figlet's closure 1.29 s to 0.33 s, substituting figlet alone 536 to
+334 ms. Same output and the same chosen cache. Target 2 eval unchanged (41.64
+G, 5.18 s both)
+
 ## Left to do
 
 - Decide on mimalloc eager commit, which is most of the memory the
