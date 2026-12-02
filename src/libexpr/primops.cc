@@ -300,10 +300,10 @@ static void import(EvalState & state, Value & vPath, Value * vScope, Value & v)
 
     // FIXME
     auto isValidDerivationInStore = [&]() -> std::optional<StorePath> {
-        if (!state.store->isStorePath(path2))
+        if (!isDerivation(path2) || !state.store->isStorePath(path2))
             return std::nullopt;
         auto storePath = state.store->parseStorePath(path2);
-        if (!(state.store->isValidPath(storePath) && isDerivation(path2)))
+        if (!state.store->isValidPath(storePath))
             return std::nullopt;
         return storePath;
     };
