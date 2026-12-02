@@ -4103,11 +4103,13 @@ static void anyOrAll(bool any, EvalState & state, Value * const * args, Value & 
     state.forceFunction(
         *args[0],
         noPos,
-        std::string("while evaluating the first argument passed to builtins.") + (any ? "any" : "all"));
+        any ? "while evaluating the first argument passed to builtins.any"
+            : "while evaluating the first argument passed to builtins.all");
     state.forceList(
         *args[1],
         noPos,
-        std::string("while evaluating the second argument passed to builtins.") + (any ? "any" : "all"));
+        any ? "while evaluating the second argument passed to builtins.any"
+            : "while evaluating the second argument passed to builtins.all");
 
     std::string_view errorCtx = any ? "while evaluating the return value of the function passed to builtins.any"
                                     : "while evaluating the return value of the function passed to builtins.all";
