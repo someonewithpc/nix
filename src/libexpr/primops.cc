@@ -23,6 +23,7 @@
 #include "nix/expr/value-to-xml.hh"
 #include "nix/expr/primops.hh"
 #include "nix/fetchers/fetch-to-store.hh"
+#include "primops/regex-dfa.hh"
 #include "nix/util/sort.hh"
 
 #include <boost/container/small_vector.hpp>
@@ -4992,25 +4993,34 @@ struct RegexCache
     struct Entry
     {
         ref<const std::regex> regex;
+        /* Decides `match` for patterns RegexDfa handles; std::regex then
+           only runs to fill the capture groups */
+        std::shared_ptr<const RegexDfa> dfa;
 
         Entry(const char * s, size_t count)
             : regex(make_ref<const std::regex>(s, count, std::regex::extended))
+            , dfa(RegexDfa::make(std::string_view(s, count)))
         {
         }
     };
 
     boost::concurrent_flat_map<std::string, Entry, StringViewHash, std::equal_to<>> cache;
 
-    ref<const std::regex> get(std::string_view re)
+    Entry getEntry(std::string_view re)
     {
-        std::optional<ref<const std::regex>> regex;
+        std::optional<Entry> entry;
         cache.try_emplace_and_cvisit(
             re,
             /*s=*/re.data(),
             /*count=*/re.size(),
-            [&regex](const auto & kv) { regex = kv.second.regex; },
-            [&regex](const auto & kv) { regex = kv.second.regex; });
-        return *regex;
+            [&entry](const auto & kv) { entry.emplace(kv.second); },
+            [&entry](const auto & kv) { entry.emplace(kv.second); });
+        return std::move(*entry);
+    }
+
+    ref<const std::regex> get(std::string_view re)
+    {
+        return getEntry(re).regex;
     }
 };
 
@@ -5025,11 +5035,23 @@ void prim_match(EvalState & state, CallSite callSite, Value * const * args, Valu
 
     try {
 
-        auto regex = state.regexCache->get(re);
+        auto entry = state.regexCache->getEntry(re);
+        auto & regex = entry.regex;
 
         NixStringContext context;
         const auto str = state.forceString(
             *args[1], context, noPos, "while evaluating the second argument passed to builtins.match");
+
+        if (entry.dfa) {
+            if (!entry.dfa->matches(str)) {
+                v.mkNull();
+                return;
+            }
+            if (regex->mark_count() == 0) {
+                v.mkList(state.buildList(0));
+                return;
+            }
+        }
 
         std::cmatch match;
         if (!std::regex_match(str.begin(), str.end(), match, *regex)) {
