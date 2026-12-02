@@ -802,9 +802,10 @@ static void prim_genericClosure(EvalState & state, CallSite callSite, Value * co
         noPos,
         "while evaluating the 'startSet' attribute passed as argument to builtins.genericClosure");
 
-    ValueList workSet;
+    std::vector<Value *, traceable_allocator<Value *>> workSet;
     for (auto elem : startSet->value->listView())
         workSet.push_back(elem);
+    size_t next = 0;
 
     if (startSet->value->listSize() == 0) {
         v = *startSet->value;
@@ -820,13 +821,12 @@ static void prim_genericClosure(EvalState & state, CallSite callSite, Value * co
     /* Construct the closure by applying the operator to elements of
        `workSet', adding the result to `workSet', continuing until
        no new elements are found. */
-    ValueList res;
+    std::vector<Value *, traceable_allocator<Value *>> res;
     // Track which element each key came from
     auto cmp = CompareValues(state, noPos, "");
     std::map<Value *, Value *, decltype(cmp)> keyToElem(cmp);
-    while (!workSet.empty()) {
-        Value * e = *(workSet.begin());
-        workSet.pop_front();
+    while (next < workSet.size()) {
+        Value * e = workSet[next++];
 
         try {
             state.forceAttrs(*e, noPos, "");
