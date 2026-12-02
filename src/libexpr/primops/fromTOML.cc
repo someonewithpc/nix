@@ -8,6 +8,10 @@
 
 #include <toml.hpp>
 
+#if HAVE_TOML11_4
+#  include "toml-simple.hh"
+#endif
+
 namespace nix {
 
 #if HAVE_TOML11_4
@@ -91,8 +95,6 @@ static void prim_fromTOML(EvalState & state, CallSite callSite, Value * const * 
 {
     auto toml = state.forceStringNoCtx(*args[0], noPos, "while evaluating the argument passed to builtins.fromTOML");
 
-    std::istringstream tomlStream(std::string{toml});
-
     auto visit = [&](this auto & self, Value & v, toml::value & t) -> void {
         switch (t.type()) {
         case toml::value_t::table: {
@@ -155,15 +157,22 @@ static void prim_fromTOML(EvalState & state, CallSite callSite, Value * const * 
     };
 
     try {
-        auto tree = toml::parse(
-            tomlStream,
-            "fromTOML" /* the "filename" */
+        std::optional<toml::value> tree;
 #if HAVE_TOML11_4
-            ,
-            toml::spec::v(1, 0, 0) // Be explicit that we are parsing TOML 1.0.0 without extensions
+        tree = SimpleTomlParser(toml).parse();
 #endif
-        );
-        visit(val, tree);
+        if (!tree) {
+            std::istringstream tomlStream(std::string{toml});
+            tree = toml::parse(
+                tomlStream,
+                "fromTOML" /* the "filename" */
+#if HAVE_TOML11_4
+                ,
+                toml::spec::v(1, 0, 0) // Be explicit that we are parsing TOML 1.0.0 without extensions
+#endif
+            );
+        }
+        visit(val, *tree);
     } catch (std::exception & e) { // TODO: toml::syntax_error
         state.error<EvalError>("while parsing TOML: %s", e.what()).atPos(noPos).debugThrow();
     }
