@@ -3,6 +3,7 @@
 #include "nix/util/fmt.hh"
 #include "nix/util/signals.hh"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <mutex>
@@ -141,6 +142,9 @@ template<std::integral N>
 std::optional<N> string2Int(const std::string_view s)
 {
     if (s.substr(0, 1) == "-" && !std::numeric_limits<N>::is_signed)
+        return std::nullopt;
+    /* lexical_cast rejects these in every locale, but only by throwing */
+    if (s.empty() || std::ranges::any_of(s, [](char c) { return (c | 0x20) >= 'a' && (c | 0x20) <= 'z'; }))
         return std::nullopt;
     try {
         return boost::lexical_cast<N>(s.data(), s.size());
