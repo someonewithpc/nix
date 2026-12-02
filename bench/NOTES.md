@@ -1018,6 +1018,31 @@ store; the system daemon was left alone. Peak RSS in write mode, one run each:
 t2 2012 to 2001 MB, system 1961 to 2003 MB. A write-mode eval that queues 512
 derivations now opens a second daemon connection for the writer thread
 
+### fe-interp landing check, 2026-12-02
+
+Clean rebase onto fast-eval 7a1b29650. Gates: nix-expr-tests and lang 2
+passed, 0 failed, on the dev build and on an ASan and UBSan build (no
+reports). T0 `-s all`: 0 of 1507 cases differ. The beryllium system drvPath
+matches base. The packaged build (`.#nix-expr .#nix-cli`) compiles
+
+Interleaved medians, `work/scratch/land-3/` in the fast-eval worktree. The
+packaged builds are what the system runs, against the system's own 7a1b296
+package. The dev builds (debugoptimized, frame pointers) use fe-drv's build
+as the tip, which differs from 7a1b29650 by one renamed static:
+
+| Run | packaged tip | packaged fe-interp | dev tip | dev fe-interp |
+|---|---|---|---|---|
+| system, read-only, 7 runs | 41.28 G, 20.42 G cycles, 3.85 s | 39.59 G, 19.86 G, 3.76 s | 40.81 G, 20.29 G, 3.85 s | 41.55 G, 20.53 G, 3.90 s |
+| t2 read-only, 7 runs | 41.05 G, 20.31 G, 3.85 s | 39.50 G, 19.86 G, 3.77 s | 40.57 G, 20.09 G, 3.83 s | 41.45 G, 20.45 G, 3.90 s |
+| hello, read-only, 15 runs | 0.615 G, 0.307 G, 132 ms | 0.576 G, 0.299 G, 126 ms | 0.608 G, 0.308 G, 132 ms | 0.592 G, 0.303 G, 127 ms |
+
+Instructions:u, cycles:u, wall. The packaged build gains 4.1% instructions,
+2.8% cycles and 2.5% wall on the system eval. The dev build loses 1.8%
+instructions and 1.2% cycles there: in an instructions:u profile
+callFunction, ExprVar::eval and the layered iterator shrink and ExprCall::eval,
+eqValues and GC_push_contents_hdr grow, so in the dev build inlining moves the work
+more than it removes it. Peak RSS is within 0.5% (1551 to 1555 MB)
+
 ## Left to do
 
 - Decide on mimalloc eager commit, which is most of the memory the
