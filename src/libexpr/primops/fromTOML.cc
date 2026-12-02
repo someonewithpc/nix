@@ -93,10 +93,10 @@ static void prim_fromTOML(EvalState & state, CallSite callSite, Value * const * 
 
     std::istringstream tomlStream(std::string{toml});
 
-    auto visit = [&](this auto & self, Value & v, toml::value t) -> void {
+    auto visit = [&](this auto & self, Value & v, toml::value & t) -> void {
         switch (t.type()) {
         case toml::value_t::table: {
-            auto table = toml::get<toml::table>(t);
+            auto & table = t.as_table();
             auto attrs = state.buildBindings(table.size());
 
             for (auto & elem : table) {
@@ -107,7 +107,7 @@ static void prim_fromTOML(EvalState & state, CallSite callSite, Value * const * 
             v.mkAttrs(attrs);
         } break;
         case toml::value_t::array: {
-            auto array = toml::get<std::vector<toml::value>>(t);
+            auto & array = t.as_array();
 
             auto list = state.buildList(array.size());
             for (const auto & [n, v] : enumerate(list))
@@ -155,16 +155,15 @@ static void prim_fromTOML(EvalState & state, CallSite callSite, Value * const * 
     };
 
     try {
-        visit(
-            val,
-            toml::parse(
-                tomlStream,
-                "fromTOML" /* the "filename" */
+        auto tree = toml::parse(
+            tomlStream,
+            "fromTOML" /* the "filename" */
 #if HAVE_TOML11_4
-                ,
-                toml::spec::v(1, 0, 0) // Be explicit that we are parsing TOML 1.0.0 without extensions
+            ,
+            toml::spec::v(1, 0, 0) // Be explicit that we are parsing TOML 1.0.0 without extensions
 #endif
-                ));
+        );
+        visit(val, tree);
     } catch (std::exception & e) { // TODO: toml::syntax_error
         state.error<EvalError>("while parsing TOML: %s", e.what()).atPos(noPos).debugThrow();
     }
