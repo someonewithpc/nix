@@ -33,9 +33,8 @@ struct GitRepo
         bool bare = false;
         bool packfilesOnly = false;
         /**
-         * Whether libgit2 should check the hash of each object it reads.
-         * The check is process-wide: it is off until a repository that
-         * wants it is opened, and stays on from then on.
+         * Whether to check the hash of each object read from this
+         * repository, as libgit2 does by default.
          */
         bool verifyReads = true;
     };

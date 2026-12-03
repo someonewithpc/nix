@@ -39,6 +39,7 @@
 #include <git2/revparse.h>
 #include <git2/status.h>
 #include <git2/submodule.h>
+#include <git2/sys/errors.h>
 #include <git2/sys/odb_backend.h>
 #include <git2/sys/repository.h>
 #include <git2/sys/mempack.h>
@@ -181,16 +182,108 @@ static void initLibGit2()
         if (git_libgit2_init() < 0)
             throw GitError("initialising libgit2");
         /* Hashing every object read is about a third of the cost of
-           reading the tarball cache. verifyAllReads() turns it back on
-           for other repositories. */
+           reading the tarball cache. The option is process-wide, so
+           verifyReads() puts the same check into the object database
+           backends of the repositories that want it. */
         git_libgit2_opts(GIT_OPT_ENABLE_STRICT_HASH_VERIFICATION, 0);
     });
 }
 
-static void verifyAllReads()
+namespace {
+
+struct BackendReads
 {
-    static std::once_flag done;
-    std::call_once(done, []() { git_libgit2_opts(GIT_OPT_ENABLE_STRICT_HASH_VERIFICATION, 1); });
+    decltype(git_odb_backend::read) read;
+    decltype(git_odb_backend::read_prefix) readPrefix;
+    decltype(git_odb_backend::free) free;
+};
+
+Sync<boost::unordered_flat_map<git_odb_backend *, BackendReads>> & verifiedBackends()
+{
+    /* Leaked, since a repository may be freed during static destruction */
+    static auto * backends = new Sync<boost::unordered_flat_map<git_odb_backend *, BackendReads>>;
+    return *backends;
+}
+
+BackendReads originalReads(git_odb_backend * backend)
+{
+    return verifiedBackends().lock()->at(backend);
+}
+
+/* What libgit2's odb_read_1() does when GIT_OPT_ENABLE_STRICT_HASH_VERIFICATION is on */
+int checkObjectHash(git_odb_backend * backend, const git_oid * id, void ** data, size_t len, git_object_t type)
+{
+    git_oid actual;
+#if LIBGIT2_VERSION_CHECK(2, 0, 0)
+    int error = git_odb_hash(&actual, *data, len, type, id->type);
+#else
+    int error = git_odb_hash(&actual, *data, len, type);
+#endif
+    if (!error && !git_oid_equal(id, &actual)) {
+        char expectedHex[GIT_OID_MAX_HEXSIZE + 1], actualHex[GIT_OID_MAX_HEXSIZE + 1];
+        git_oid_tostr(expectedHex, sizeof expectedHex, id);
+        git_oid_tostr(actualHex, sizeof actualHex, &actual);
+        git_error_set(GIT_ERROR_ODB, "object hash mismatch - expected %s but got %s", expectedHex, actualHex);
+        error = GIT_EMISMATCH;
+    }
+    if (error) {
+        git_odb_backend_data_free(backend, *data);
+        *data = nullptr;
+    }
+    return error;
+}
+
+int verifiedRead(void ** data, size_t * len, git_object_t * type, git_odb_backend * backend, const git_oid * id)
+{
+    if (int error = originalReads(backend).read(data, len, type, backend, id))
+        return error;
+    return checkObjectHash(backend, id, data, *len, *type);
+}
+
+int verifiedReadPrefix(
+    git_oid * id,
+    void ** data,
+    size_t * len,
+    git_object_t * type,
+    git_odb_backend * backend,
+    const git_oid * prefix,
+    size_t prefixLen)
+{
+    if (int error = originalReads(backend).readPrefix(id, data, len, type, backend, prefix, prefixLen))
+        return error;
+    return checkObjectHash(backend, id, data, *len, *type);
+}
+
+void verifiedFree(git_odb_backend * backend)
+{
+    auto free = [&] {
+        auto backends(verifiedBackends().lock());
+        auto i = backends->find(backend);
+        auto free = i->second.free;
+        backends->erase(i);
+        return free;
+    }();
+    free(backend);
+}
+
+} // namespace
+
+static void verifyReads(git_odb * odb)
+{
+    auto backends(verifiedBackends().lock());
+    for (size_t i = 0, n = git_odb_num_backends(odb); i < n; ++i) {
+        git_odb_backend * backend;
+        if (git_odb_get_backend(&backend, odb, i))
+            throw GitError("getting Git object database backend");
+        if (backend->free == verifiedFree)
+            continue;
+        backends->emplace(backend, BackendReads{backend->read, backend->read_prefix, backend->free});
+        if (backend->read)
+            backend->read = verifiedRead;
+        if (backend->read_prefix)
+            backend->read_prefix = verifiedReadPrefix;
+        backend->free = verifiedFree;
+    }
 }
 
 static git_oid hashToOID(const Hash & hash)
@@ -384,8 +477,6 @@ struct GitRepoImpl : GitRepo, std::enable_shared_from_this<GitRepoImpl>
         , options(_options)
     {
         initLibGit2();
-        if (options.verifyReads)
-            verifyAllReads();
 
         initRepoAtomically(path, options);
         if (git_repository_open(Setter(repo), path.string().c_str()))
@@ -437,6 +528,9 @@ struct GitRepoImpl : GitRepo, std::enable_shared_from_this<GitRepoImpl>
 
         if (git_odb_add_backend(odb.get(), mempackBackend, 999))
             throw GitError("adding mempack backend to Git object database");
+
+        if (options.verifyReads)
+            verifyReads(odb.get());
 
         if (options.packfilesOnly) {
             if (git_repository_set_odb(repo.get(), odb.get()))

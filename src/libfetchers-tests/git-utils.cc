@@ -7,6 +7,7 @@
 #include <git2/global.h>
 #include <git2/repository.h>
 #include <git2/signature.h>
+#include <git2/commit.h>
 #include <git2/types.h>
 #include <git2/object.h>
 #include <git2/tag.h>
@@ -186,6 +187,48 @@ TEST_F(GitUtilsTest, peel_reference)
 
     git_signature_free(sig);
     git_repository_free(rawRepo);
+}
+
+TEST_F(GitUtilsTest, verify_reads_per_repository)
+{
+    git_repository * rawRepo = nullptr;
+    ASSERT_EQ(git_repository_open(&rawRepo, tmpDir.string().c_str()), 0);
+
+    git_treebuilder * builder = nullptr;
+    ASSERT_EQ(git_treebuilder_new(&builder, rawRepo, nullptr), 0);
+    git_oid treeOid;
+    ASSERT_EQ(git_treebuilder_write(&treeOid, builder), 0);
+    git_treebuilder_free(builder);
+    git_tree * tree = nullptr;
+    ASSERT_EQ(git_tree_lookup(&tree, rawRepo, &treeOid), 0);
+
+    git_signature * sig = nullptr;
+    ASSERT_EQ(git_signature_new(&sig, "nix", "nix@example.com", 1000, 0), 0);
+    git_oid goodOid, evilOid;
+    ASSERT_EQ(git_commit_create_v(&goodOid, rawRepo, nullptr, sig, sig, nullptr, "good", tree, 0), 0);
+    git_signature_free(sig);
+    ASSERT_EQ(git_signature_new(&sig, "nix", "nix@example.com", 2000, 0), 0);
+    ASSERT_EQ(git_commit_create_v(&evilOid, rawRepo, nullptr, sig, sig, nullptr, "evil", tree, 0), 0);
+    git_signature_free(sig);
+    git_tree_free(tree);
+    git_repository_free(rawRepo);
+
+    auto loosePath = [&](const git_oid & oid) {
+        std::string hex = git_oid_tostr_s(&oid);
+        return tmpDir / ".git" / "objects" / hex.substr(0, 2) / hex.substr(2);
+    };
+    std::filesystem::remove(loosePath(goodOid));
+    std::filesystem::copy_file(loosePath(evilOid), loosePath(goodOid));
+    auto good = Hash::parseNonSRIUnprefixed(git_oid_tostr_s(&goodOid), HashAlgorithm::SHA1);
+
+    auto verified = openRepo();
+    auto unverified = GitRepo::openRepo(tmpDir, {.verifyReads = false});
+
+    EXPECT_EQ(unverified->getLastModified(good), 2000u);
+    EXPECT_THAT(
+        [&] { verified->getLastModified(good); },
+        ::testing::ThrowsMessage<Error>(testing::HasSubstrIgnoreANSIMatcher(
+            "object hash mismatch - expected " + good.gitRev() + " but got " + std::string(git_oid_tostr_s(&evilOid)))));
 }
 
 TEST(GitUtils, isLegalRefName)
