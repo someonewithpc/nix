@@ -9,6 +9,12 @@
 #  include <sys/xattr.h>
 #endif
 
+#ifdef __linux__
+#  include <sys/syscall.h>
+#  include <unistd.h>
+#  include <atomic>
+#endif
+
 #include <sys/stat.h>
 
 #ifndef _WIN32
@@ -46,6 +52,23 @@ void canonicaliseTimestampAndPermissions(const std::filesystem::path & path)
     canonicaliseTimestampAndPermissions(path, lstat(path));
 }
 
+#ifndef _WIN32
+
+/**
+ * The path of the entry `name` in the directory `parentPath`, or
+ * `fullPath` if given. Keeps `errno` for the `SysError` it is built for.
+ */
+static std::filesystem::path
+entryPath(const std::filesystem::path & parentPath, const char * name, const std::filesystem::path * fullPath)
+{
+    int savedErrno = errno;
+    auto path = fullPath ? *fullPath : parentPath / std::string_view(name);
+    errno = savedErrno;
+    return path;
+}
+
+#endif
+
 #if NIX_SUPPORT_ACL
 
 static ssize_t listXAttr(const std::filesystem::path & path, char * list, size_t size, FinalSymlink finalSymlink)
@@ -71,6 +94,78 @@ static int removeXAttr(Descriptor fd, const char * name, [[maybe_unused]] FinalS
 {
     return ::fremovexattr(fd, name);
 }
+
+#  if defined(SYS_listxattrat) && defined(SYS_removexattrat)
+#    define NIX_HAVE_XATTRAT 1
+
+/**
+ * An entry named relative to an open directory. `listxattrat` and
+ * `removexattrat` (Linux 6.13) look up only the name; older kernels
+ * fall back to the full path, which is also what errors show.
+ */
+struct XAttrsAt
+{
+    Descriptor dirFd;
+    const char * name;
+    const std::filesystem::path & parentPath;
+    const std::filesystem::path * fullPath;
+
+    std::filesystem::path path() const
+    {
+        return entryPath(parentPath, name, fullPath);
+    }
+};
+
+static std::atomic<bool> xattrAtUnsupported{false};
+
+/* Seccomp filters of some container runtimes answer EPERM instead of
+   ENOSYS for system calls they don't know. */
+static bool xattrAtFailed(long res)
+{
+    if (res != -1 || (errno != ENOSYS && errno != EPERM))
+        return false;
+    if (errno == ENOSYS)
+        xattrAtUnsupported.store(true, std::memory_order_relaxed);
+    return true;
+}
+
+static ssize_t listXAttr(const XAttrsAt & at, char * list, size_t size, FinalSymlink finalSymlink)
+{
+    if (!xattrAtUnsupported.load(std::memory_order_relaxed)) {
+        auto res = ::syscall(
+            SYS_listxattrat,
+            at.dirFd,
+            at.name,
+            finalSymlink == FinalSymlink::DontFollow ? AT_SYMLINK_NOFOLLOW : 0,
+            list,
+            size);
+        if (!xattrAtFailed(res))
+            return res;
+    }
+    return listXAttr(at.path(), list, size, finalSymlink);
+}
+
+static int removeXAttr(const XAttrsAt & at, const char * name, FinalSymlink finalSymlink)
+{
+    if (!xattrAtUnsupported.load(std::memory_order_relaxed)) {
+        auto res = ::syscall(
+            SYS_removexattrat,
+            at.dirFd,
+            at.name,
+            finalSymlink == FinalSymlink::DontFollow ? AT_SYMLINK_NOFOLLOW : 0,
+            name);
+        if (!xattrAtFailed(res))
+            return res;
+    }
+    return removeXAttr(at.path(), name, finalSymlink);
+}
+
+static std::filesystem::path renderXAttrsFuncArgumentPath(const XAttrsAt & at)
+{
+    return at.path();
+}
+
+#  endif
 
 static std::filesystem::path renderXAttrsFuncArgumentPath(Descriptor fd)
 {
@@ -128,10 +223,19 @@ struct CanonicaliseWalk
     gid_t egid = getegid();
 };
 
+/**
+ * @param parentPath The path of `parentFd`. The entry's own path is
+ * built only for errors and directories.
+ */
 static void canonicalisePathMetaDataAt(
-    Descriptor parentFd, const char * name, const std::filesystem::path & path, CanonicaliseWalk & walk)
+    Descriptor parentFd,
+    const char * name,
+    const std::filesystem::path & parentPath,
+    const std::filesystem::path * fullPath,
+    CanonicaliseWalk & walk)
 {
     auto & [options, inodesSeen, euid, egid] = walk;
+    auto path = [&]() { return entryPath(parentPath, name, fullPath); };
 
     checkInterrupt();
 
@@ -139,22 +243,26 @@ static void canonicalisePathMetaDataAt(
     /* Remove flags, in particular UF_IMMUTABLE which would prevent
        the file from being garbage-collected. FIXME: Use
        setattrlist() to remove other attributes as well. */
-    if (lchflags(path.c_str(), 0)) {
+    if (lchflags(path().c_str(), 0)) {
         if (errno != ENOTSUP)
-            throw SysError("clearing flags of path %1%", PathFmt(path));
+            throw SysError("clearing flags of path %1%", PathFmt(path()));
     }
 #  endif
 
     PosixStat st;
     if (::fstatat(parentFd, name, &st, AT_SYMLINK_NOFOLLOW) == -1)
-        throw SysError("getting status of %s", PathFmt(path));
+        throw SysError("getting status of %s", PathFmt(path()));
 
     /* Really make sure that the path is of a supported type. */
     if (!(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)))
-        throw Error("file %1% has an unsupported type", PathFmt(path));
+        throw Error("file %1% has an unsupported type", PathFmt(path()));
 
 #  if NIX_SUPPORT_ACL
-    stripXAttrs(path, options.ignoredAcls);
+#    ifdef NIX_HAVE_XATTRAT
+    stripXAttrs(XAttrsAt{parentFd, name, parentPath, fullPath}, options.ignoredAcls);
+#    else
+    stripXAttrs(path(), options.ignoredAcls);
+#    endif
 #  endif
 
     /* Fail if the file is not owned by the build user.  This prevents
@@ -165,7 +273,7 @@ static void canonicalisePathMetaDataAt(
        (i.e. "touch $out/foo; ln $out/foo $out/bar"). */
     if (options.uidRange && (st.st_uid < options.uidRange->first || st.st_uid > options.uidRange->second)) {
         if (S_ISDIR(st.st_mode) || !inodesSeen.count(Inode(st.st_dev, st.st_ino)))
-            throw BuildError(BuildResult::Failure::OutputRejected, "invalid ownership on file %1%", PathFmt(path));
+            throw BuildError(BuildResult::Failure::OutputRejected, "invalid ownership on file %1%", PathFmt(path()));
         mode_t mode = st.st_mode & ~S_IFMT;
         assert(
             S_ISLNK(st.st_mode)
@@ -181,7 +289,7 @@ static void canonicalisePathMetaDataAt(
         if ((mode != 0444 || isDir) && mode != 0555) {
             mode = (st.st_mode & S_IFMT) | 0444 | (st.st_mode & S_IXUSR || isDir ? 0111 : 0);
             if (::fchmodat(parentFd, name, mode, 0) == -1)
-                throw SysError("setting permissions on %s", PathFmt(path));
+                throw SysError("setting permissions on %s", PathFmt(path()));
         }
     }
 
@@ -191,32 +299,33 @@ static void canonicalisePathMetaDataAt(
             {.tv_sec = mtimeStore, .tv_nsec = 0},
         };
         if (::utimensat(parentFd, name, times, AT_SYMLINK_NOFOLLOW) == -1)
-            throw SysError("changing modification time of %s (using `utimensat`)", PathFmt(path));
+            throw SysError("changing modification time of %s (using `utimensat`)", PathFmt(path()));
     }
 
     /* Change ownership to the current uid. */
     if (st.st_uid != euid) {
         if (::fchownat(parentFd, name, euid, egid, AT_SYMLINK_NOFOLLOW) == -1)
-            throw SysError("changing owner of %1% to %2%", PathFmt(path), euid);
+            throw SysError("changing owner of %1% to %2%", PathFmt(path()), euid);
     }
 
     if (S_ISDIR(st.st_mode)) {
+        auto dirPath = path();
         AutoCloseFD dirFd = ::openat(parentFd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (!dirFd)
-            throw SysError("opening directory %s", PathFmt(path));
+            throw SysError("opening directory %s", PathFmt(dirPath));
         AutoCloseDir dir(::fdopendir(dirFd.get()));
         if (!dir)
-            throw SysError("opening directory %s", PathFmt(path));
+            throw SysError("opening directory %s", PathFmt(dirPath));
         dirFd.release();
         const ::dirent * dirent;
         while (errno = 0, dirent = ::readdir(dir.get())) {
             std::string_view childName = dirent->d_name;
             if (childName == "." || childName == "..")
                 continue;
-            canonicalisePathMetaDataAt(::dirfd(dir.get()), dirent->d_name, path / childName, walk);
+            canonicalisePathMetaDataAt(::dirfd(dir.get()), dirent->d_name, dirPath, nullptr, walk);
         }
         if (errno)
-            throw SysError("reading directory %s", PathFmt(path));
+            throw SysError("reading directory %s", PathFmt(dirPath));
     }
 }
 
@@ -237,7 +346,7 @@ static void canonicalisePathMetaData_(
             throw SysError("opening directory %s", PathFmt(parent));
     }
     CanonicaliseWalk walk{.options = options, .inodesSeen = inodesSeen};
-    canonicalisePathMetaDataAt(parent.empty() ? AT_FDCWD : parentFd.get(), path.filename().c_str(), path, walk);
+    canonicalisePathMetaDataAt(parent.empty() ? AT_FDCWD : parentFd.get(), path.filename().c_str(), parent, &path, walk);
 }
 
 #else
