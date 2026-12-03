@@ -1069,6 +1069,32 @@ Instructions:u, cycles:u, wall. The packaged build drops 8.3% instructions and
 ran at load 14 to 25, so read them loosely. Peak RSS: system 1548 to 1550 MB,
 hello 93 to 87 MB
 
+### fe-t2 landing check, 2026-12-03
+
+Three commits on fast-eval c1843bbd9: t2-6 checks Git object hashes per
+repository instead of turning on libgit2's process-wide check, a test file for
+canonicalisePathMetaData, and t2-7, which canonicalises an output through
+directory descriptors (`work/ocean/land-6.md` and `land-7.md`). Gates on the
+branch tip: unit tests and the main, flakes, git, git-hashing, ca and
+local-overlay-store functional suites, 216 passed, 0 failed, 7 skipped. T0
+`-s all`: 0 of 1507 cases differ. The beryllium system drvPath matches base
+
+Interleaved medians, `work/scratch/t2/` in the fe-t2 worktree. Packaged builds
+against the packaged f712ee9 (c1843bbd9 minus NOTES); dev builds against
+fe-prim's build of c1843bbd9:
+
+| Run | packaged tip | packaged fe-t2 | dev tip | dev fe-t2 |
+|---|---|---|---|---|
+| system with hello added, 5 and 3 runs | 56.09 G, 34.09 G cycles | 54.05 G, 33.53 G | 57.65 G | 55.60 G |
+| system-path copy build in a private store, 5 runs | 2.069 G, 2.97 s task-clock | 1.929 G, 2.94 s | 2.050 G | 1.911 G |
+
+Instructions:u, the build row for the whole process tree. The eval drops 3.6%
+instructions, since SHA1DCUpdate leaves the profile. The output build drops
+6.8%; strace of the main thread shows the same syscall counts. narHash, narSize
+and references of the built output match across 29 tip and fe-t2 builds,
+dev and packaged, rootless and as root of a user namespace. Cycles and wall
+ran at load 10 to 20
+
 ## Left to do
 
 - Decide on mimalloc eager commit, which is most of the memory the
