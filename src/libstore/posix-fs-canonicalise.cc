@@ -120,13 +120,19 @@ stripXAttrs(const T & pathOrFd, const StringSet & ignoredAcls, FinalSymlink fina
 
 #ifndef _WIN32
 
-static void canonicalisePathMetaDataAt(
-    Descriptor parentFd,
-    const char * name,
-    const std::filesystem::path & path,
-    const CanonicalizePathMetadataOptions & options,
-    InodesSeen & inodesSeen)
+struct CanonicaliseWalk
 {
+    const CanonicalizePathMetadataOptions & options;
+    InodesSeen & inodesSeen;
+    uid_t euid = geteuid();
+    gid_t egid = getegid();
+};
+
+static void canonicalisePathMetaDataAt(
+    Descriptor parentFd, const char * name, const std::filesystem::path & path, CanonicaliseWalk & walk)
+{
+    auto & [options, inodesSeen, euid, egid] = walk;
+
     checkInterrupt();
 
 #  ifdef __APPLE__
@@ -163,7 +169,7 @@ static void canonicalisePathMetaDataAt(
         mode_t mode = st.st_mode & ~S_IFMT;
         assert(
             S_ISLNK(st.st_mode)
-            || (st.st_uid == geteuid() && (mode == 0444 || mode == 0555) && st.st_mtime == mtimeStore));
+            || (st.st_uid == euid && (mode == 0444 || mode == 0555) && st.st_mtime == mtimeStore));
         return;
     }
 
@@ -189,9 +195,9 @@ static void canonicalisePathMetaDataAt(
     }
 
     /* Change ownership to the current uid. */
-    if (st.st_uid != geteuid()) {
-        if (::fchownat(parentFd, name, geteuid(), getegid(), AT_SYMLINK_NOFOLLOW) == -1)
-            throw SysError("changing owner of %1% to %2%", PathFmt(path), geteuid());
+    if (st.st_uid != euid) {
+        if (::fchownat(parentFd, name, euid, egid, AT_SYMLINK_NOFOLLOW) == -1)
+            throw SysError("changing owner of %1% to %2%", PathFmt(path), euid);
     }
 
     if (S_ISDIR(st.st_mode)) {
@@ -207,7 +213,7 @@ static void canonicalisePathMetaDataAt(
             std::string_view childName = dirent->d_name;
             if (childName == "." || childName == "..")
                 continue;
-            canonicalisePathMetaDataAt(::dirfd(dir.get()), dirent->d_name, path / childName, options, inodesSeen);
+            canonicalisePathMetaDataAt(::dirfd(dir.get()), dirent->d_name, path / childName, walk);
         }
         if (errno)
             throw SysError("reading directory %s", PathFmt(path));
@@ -230,8 +236,8 @@ static void canonicalisePathMetaData_(
         if (!parentFd)
             throw SysError("opening directory %s", PathFmt(parent));
     }
-    canonicalisePathMetaDataAt(
-        parent.empty() ? AT_FDCWD : parentFd.get(), path.filename().c_str(), path, options, inodesSeen);
+    CanonicaliseWalk walk{.options = options, .inodesSeen = inodesSeen};
+    canonicalisePathMetaDataAt(parent.empty() ? AT_FDCWD : parentFd.get(), path.filename().c_str(), path, walk);
 }
 
 #else
