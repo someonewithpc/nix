@@ -7,6 +7,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#if NIX_SUPPORT_ACL
+#  include <sys/xattr.h>
+#endif
+
 namespace nix {
 
 #ifndef _WIN32
@@ -111,6 +115,47 @@ TEST_F(CanonicaliseTest, unsupportedType)
     ASSERT_EQ(mkfifo((root / "fifo").c_str(), 0644), 0);
     EXPECT_THROW(canonicalisePathMetaData(root, options()), Error);
 }
+
+TEST_F(CanonicaliseTest, errorNamesNestedPath)
+{
+    auto root = tmpDir / "out";
+    std::filesystem::create_directories(root / "sub" / "deeper");
+    ASSERT_EQ(mkfifo((root / "sub" / "deeper" / "fifo").c_str(), 0644), 0);
+    try {
+        canonicalisePathMetaData(root, options());
+        FAIL() << "no error";
+    } catch (Error & e) {
+        std::string msg = e.what();
+        EXPECT_NE(msg.find((root / "sub" / "deeper" / "fifo").string()), std::string::npos) << msg;
+        EXPECT_NE(msg.find("has an unsupported type"), std::string::npos) << msg;
+    }
+}
+
+#  if NIX_SUPPORT_ACL
+TEST_F(CanonicaliseTest, stripsXAttrs)
+{
+    auto root = tmpDir / "out";
+    makeTree(root);
+    ignoredAcls = {"user.nix-keep"};
+    for (auto rel : {"file", "sub", "sub/deeper/readonly"}) {
+        auto path = (root / rel).string();
+        chmod(path.c_str(), 0755);
+        if (setxattr(path.c_str(), "user.nix-drop", "1", 1, 0) == -1 && (errno == ENOTSUP || errno == EPERM))
+            GTEST_SKIP() << "no user extended attributes in " << tmpDir;
+        ASSERT_EQ(setxattr(path.c_str(), "user.nix-drop", "1", 1, 0), 0) << rel;
+        ASSERT_EQ(setxattr(path.c_str(), "user.nix-keep", "1", 1, 0), 0) << rel;
+    }
+
+    canonicalisePathMetaData(root, options());
+
+    for (auto rel : {"file", "sub", "sub/deeper/readonly"}) {
+        char buf[256];
+        auto n = llistxattr((root / rel).c_str(), buf, sizeof(buf));
+        ASSERT_GE(n, 0) << rel;
+        EXPECT_EQ(std::string(buf, n), std::string("user.nix-keep", sizeof("user.nix-keep"))) << rel;
+    }
+}
+#  endif
 
 #endif
 
