@@ -142,13 +142,18 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
         SourceAccessor & accessor,
         const CanonPath & path,
         const CanonPath & filterPath,
-        size_t depth) -> void {
+        size_t depth,
+        DirEntry knownType) -> void {
         checkInterrupt();
 
         if (depth >= narMaxDepth)
             throw Error("path '%s' exceeds maximum NAR directory depth of %d", accessor.showPath(path), narMaxDepth);
 
-        auto st = accessor.lstat(path);
+        Stat st;
+        if (knownType == tSymlink || knownType == tDirectory)
+            st.type = *knownType;
+        else
+            st = accessor.lstat(path);
 
         frame << "(";
 
@@ -181,9 +186,10 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
                 }
 
             accessor.readDirectory(path, [&](SourceAccessor & subdirAccessor, const CanonPath & subdirRelPath) {
+                bool typesExact = accessor.direntTypesMatchLstat() && subdirAccessor.direntTypesMatchLstat();
                 CanonPath entryPath = subdirRelPath;
                 CanonPath entryFilterPath = filterPath;
-                auto dumpEntry = [&](const std::string & name, const std::string & onDisk) {
+                auto dumpEntry = [&](const std::string & name, const std::string & onDisk, DirEntry type) {
                     entryFilterPath.push(name);
                     if (filter(entryFilterPath.abs())) {
                         frame << "entry" << "(" << "name" << name << "node";
@@ -192,7 +198,7 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
                             entryFilterPath.push(onDisk);
                         }
                         entryPath.push(onDisk);
-                        dump(subdirAccessor, entryPath, entryFilterPath, depth + 1);
+                        dump(subdirAccessor, entryPath, entryFilterPath, depth + 1, typesExact ? type : std::nullopt);
                         entryPath.pop();
                         frame << ")";
                         frame.maybeFlush();
@@ -201,11 +207,11 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
                 };
                 if (useCaseHack)
                     for (auto & i : unhacked)
-                        dumpEntry(i.first, i.second);
+                        dumpEntry(i.first, i.second, std::nullopt);
                 else
                     /* Without the case hack, the names map to themselves in the same order. */
                     for (auto & i : entries)
-                        dumpEntry(i.first, i.first);
+                        dumpEntry(i.first, i.first, i.second);
             });
         }
 
@@ -219,7 +225,7 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
     };
 
     try {
-        dump(*this, path, path, 0);
+        dump(*this, path, path, 0, std::nullopt);
     } catch (...) {
         frame.flush();
         throw;

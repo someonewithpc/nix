@@ -180,6 +180,16 @@ public:
 
     virtual std::string readLink(const CanonPath & path) = 0;
 
+    /**
+     * Whether a type that `readDirectory()` gives for an entry is the
+     * one `lstat()` would return, and `lstat()` has no other effect, so
+     * that `dumpPath()` may skip `lstat()` for symlinks and directories
+     */
+    virtual bool direntTypesMatchLstat()
+    {
+        return false;
+    }
+
     virtual void dumpPath(const CanonPath & path, Sink & sink, PathFilter & filter = defaultPathFilter);
 
     Hash

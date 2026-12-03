@@ -333,6 +333,12 @@ public:
 
     std::string readLink(const CanonPath & path) override;
 
+    /* Besides the type, `maybeLstat()` only records the mtime */
+    bool direntTypesMatchLstat() override
+    {
+        return !trackLastModified;
+    }
+
     std::optional<std::filesystem::path> getPhysicalPath(const CanonPath & path) override
     {
         if (path.isRoot())
