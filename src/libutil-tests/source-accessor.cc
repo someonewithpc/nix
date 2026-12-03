@@ -1,4 +1,6 @@
+#include "nix/util/archive.hh"
 #include "nix/util/fs-sink.hh"
+#include "nix/util/memory-source-accessor.hh"
 #include "nix/util/file-system.hh"
 #include "nix/util/processes.hh"
 #include "nix/util/tests/gmock-matchers.hh"
@@ -79,6 +81,75 @@ TEST_F(FSSourceAccessorTest, works)
         accessor->maybeLstat(CanonPath("file1"));
         EXPECT_GT(accessor->getLastModified(), 0);
     }
+}
+
+TEST_F(FSSourceAccessorTest, dumpPathMatchesMemoryCopy)
+{
+#ifdef _WIN32
+    GTEST_SKIP() << "Broken on Windows";
+#endif
+    {
+        RestoreSink sink(false);
+        sink.dstPath = tmpDir;
+#ifndef _WIN32
+        sink.dirFd = openDirectory(tmpDir, FinalSymlink::Follow);
+#endif
+        sink.createDirectory(CanonPath("d"));
+        sink.createRegularFile(CanonPath("file"), [](CreateRegularFileSink & crf) { crf("hello"); });
+        sink.createRegularFile(CanonPath("exec"), [](CreateRegularFileSink & crf) {
+            crf.isExecutable();
+            crf("#!/bin/sh\n");
+        });
+        sink.createRegularFile(CanonPath("d/empty"), [](CreateRegularFileSink & crf) {});
+        sink.createSymlink(CanonPath("link"), "../some/target");
+        /* Enough framing to pass the dump's internal flush size several times. */
+        for (int i = 0; i < 200; ++i)
+            sink.createSymlink(
+                CanonPath(fmt("d/link-with-a-long-name-%03d-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", i)),
+                fmt("/nix/store/%032d-target", i));
+    }
+
+    StringSink fromDisk;
+    makeFSSourceAccessor(tmpDir)->dumpPath(CanonPath::root, fromDisk);
+
+    StringSink withMtime;
+    dumpPathAndGetMtime(tmpDir, withMtime);
+    EXPECT_EQ(withMtime.s, fromDisk.s);
+
+    auto memory = make_ref<MemorySourceAccessor>();
+    {
+        MemorySink sink{*memory};
+        StringSource source{fromDisk.s};
+        parseDump(sink, source);
+    }
+    EXPECT_THAT(memory, testing::HasContents(CanonPath("file"), "hello"));
+    EXPECT_TRUE(memory->lstat(CanonPath("exec")).isExecutable);
+    EXPECT_THAT(memory, testing::HasSymlink(CanonPath("link"), "../some/target"));
+    EXPECT_EQ(memory->readDirectory(CanonPath("d")).size(), 201u);
+
+    StringSink fromMemory;
+    memory->dumpPath(CanonPath::root, fromMemory);
+    EXPECT_EQ(fromMemory.s, fromDisk.s);
+}
+
+TEST_F(FSSourceAccessorTest, dumpPathWritesFramingBeforeError)
+{
+#ifdef _WIN32
+    GTEST_SKIP() << "fd-based accessor is Unix-only";
+#else
+    if (geteuid() == 0)
+        GTEST_SKIP() << "root can read a file with mode 0";
+    writeFile(tmpDir / "unreadable", "secret");
+    chmod(tmpDir / "unreadable", 0);
+
+    StringSink sink;
+    EXPECT_THROW(makeFSSourceAccessor(tmpDir)->dumpPath(CanonPath::root, sink), SysError);
+
+    StringSink expected;
+    expected << narVersionMagic1 << "(" << "type" << "directory" << "entry" << "(" << "name" << "unreadable"
+             << "node" << "(" << "type" << "regular" << "contents";
+    EXPECT_EQ(sink.s, expected.s);
+#endif
 }
 
 TEST_F(FSSourceAccessorTest, invalidateCacheDropsStaleDirFds)
