@@ -1095,6 +1095,36 @@ and references of the built output match across 29 tip and fe-t2 builds,
 dev and packaged, rootless and as root of a user namespace. Cycles and wall
 ran at load 10 to 20
 
+### fe-t2b landing check, 2026-12-03
+
+Seven commits on fast-eval 4c2b2e4fd that cut the cost of registering a built
+output (`work/ocean/land-9.md`): a 32 KiB buffer in front of the reference
+scan's tee, the inodes seen in a flat hash set, euid and egid read once per
+walk, a test for stripping extended attributes, `listxattrat` and
+`removexattrat` with a path fallback so the walk builds an entry's path only
+for errors, and two dumpPath trims (no second name map without the case hack,
+one filter path per entry). Gates on the branch tip: nix-store-tests and both
+nix-util-tests, 3 passed; the main and local-overlay-store functional suites,
+145 passed, 0 failed, 6 skipped. T0 `-s all`: 0 of 1507 cases differ. The
+beryllium system drvPath matches base. The packaged build of nix-store,
+nix-util, nix-cli and their tests passes
+
+System-path copy build in a private store (`work/scratch/t2b/` in the fe-t2b
+worktree), instructions:u of the whole process tree, interleaved medians
+against the tip (fe-t2's dev build and the packaged 0f06d75):
+
+| Run | tip | fe-t2b | change |
+|---|---|---|---|
+| dev, user namespace, 5 runs | 1.9114 G | 1.1753 G | -38.5% |
+| dev, rootless, 5 runs | 1.9113 G | 1.1755 G | -38.5% |
+| packaged, rootless, 5 runs | 1.9291 G, 2.97 s task-clock | 1.1763 G, 2.84 s | -39.0% |
+| packaged, user namespace, 3 runs | 1.9293 G | 1.1764 G | -39.0% |
+
+Per commit, user namespace, dev: buffer -22.1%, flat set -1.1%, euid -0.07%,
+listxattrat and lazy paths -16.3%, name map -3.3%, filter path -1.5% (each
+against the one before). narHash, narSize and references match across 102 tip
+and fe-t2b builds
+
 ## Left to do
 
 - Decide on mimalloc eager commit, which is most of the memory the
