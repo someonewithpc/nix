@@ -45,13 +45,35 @@ StorePathSet PathRefScanSink::getResultPaths()
     return found;
 }
 
+namespace {
+
+/* A NAR dump writes many short strings. Gathering them first saves a
+   reference search and a call into the tee's sinks for each one. */
+struct BufferedTeeSink : BufferedSink
+{
+    TeeSink tee;
+
+    BufferedTeeSink(Sink & sink1, Sink & sink2)
+        : tee(sink1, sink2)
+    {
+    }
+
+    void writeUnbuffered(std::string_view data) override
+    {
+        tee(data);
+    }
+};
+
+} // namespace
+
 StorePathSet scanForReferences(Sink & toTee, const std::filesystem::path & path, const StorePathSet & refs)
 {
     PathRefScanSink refsSink = PathRefScanSink::fromPaths(refs);
-    TeeSink sink{refsSink, toTee};
+    BufferedTeeSink sink{refsSink, toTee};
 
     /* Look for the hashes in the NAR dump of the path. */
     dumpPath(path, sink);
+    sink.flush();
 
     return refsSink.getResultPaths();
 }
