@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <memory>
 
+#include <boost/unordered/unordered_flat_set.hpp>
+
 #include "nix/util/types.hh"
 #include "nix/util/error.hh"
 #include "nix/store/config.hh"
@@ -14,7 +16,7 @@
 namespace nix {
 
 typedef std::pair<dev_t, ino_t> Inode;
-typedef std::set<Inode> InodesSeen;
+typedef boost::unordered_flat_set<Inode> InodesSeen;
 
 struct CanonicalizePathMetadataOptions
 {
