@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <bit>
 #include <cerrno>
+#include <cstring>
 #include <limits>
 #include <map>
 
@@ -42,22 +44,100 @@ static constexpr size_t narMaxDepth = 64;
 
 PathFilter defaultPathFilter = [](const std::string &) { return true; };
 
+namespace {
+
+/**
+ * Gathers the NAR framing (tags, lengths, names, link targets and
+ * padding) and hands it to the sink in one call, instead of three
+ * sink calls for each string. The bytes and their order are those of
+ * `operator<<`; whatever was gathered reaches the sink before any
+ * file contents and before an exception leaves the dump.
+ */
+struct NarFramer
+{
+    Sink & sink;
+    std::string buf;
+    size_t len = 0;
+
+    static constexpr size_t flushAt = 4096;
+
+    char * grow(size_t n)
+    {
+        if (len + n > buf.size())
+            buf.resize(std::max(buf.size() * 2, len + n + flushAt));
+        auto p = buf.data() + len;
+        len += n;
+        return p;
+    }
+
+    static void putNum(char * p, uint64_t n)
+    {
+        if constexpr (std::endian::native == std::endian::little)
+            memcpy(p, &n, 8);
+        else
+            for (int i = 0; i < 8; ++i)
+                p[i] = (char) ((n >> (8 * i)) & 0xff);
+    }
+
+    void num(uint64_t n)
+    {
+        putNum(grow(8), n);
+    }
+
+    void padding(uint64_t size)
+    {
+        if (size % 8)
+            memset(grow(8 - size % 8), 0, 8 - size % 8);
+    }
+
+    NarFramer & operator<<(std::string_view s)
+    {
+        size_t padded = (s.size() + 7) & ~(size_t) 7;
+        auto p = grow(8 + padded);
+        putNum(p, s.size());
+        if (padded)
+            memset(p + padded, 0, 8);
+        memcpy(p + 8, s.data(), s.size());
+        return *this;
+    }
+
+    void flush()
+    {
+        if (!len)
+            return;
+        auto n = len;
+        len = 0;
+        sink({buf.data(), n});
+    }
+
+    void maybeFlush()
+    {
+        if (len >= flushAt)
+            flush();
+    }
+};
+
+} // namespace
+
 void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & filter)
 {
-    auto dumpContents = [&sink](SourceAccessor & accessor, const CanonPath & path) {
-        sink << "contents";
+    NarFramer frame{sink};
+
+    auto dumpContents = [&frame](SourceAccessor & accessor, const CanonPath & path) {
+        frame << "contents";
         std::optional<uint64_t> size;
-        accessor.readFile(path, sink, [&](uint64_t _size) {
+        accessor.readFile(path, frame.sink, [&](uint64_t _size) {
             size = _size;
-            sink << _size;
+            frame.num(_size);
+            frame.flush();
         });
         assert(size);
-        writePadding(*size, sink);
+        frame.padding(*size);
     };
 
-    sink << narVersionMagic1;
+    frame << narVersionMagic1;
 
-    [&sink, &filter, &dumpContents](
+    auto dump = [&frame, &filter, &dumpContents](
         this const auto & dump,
         SourceAccessor & accessor,
         const CanonPath & path,
@@ -70,17 +150,17 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
 
         auto st = accessor.lstat(path);
 
-        sink << "(";
+        frame << "(";
 
         if (st.type == tRegular) {
-            sink << "type" << "regular";
+            frame << "type" << "regular";
             if (st.isExecutable)
-                sink << "executable" << "";
+                frame << "executable" << "";
             dumpContents(accessor, path);
         }
 
         else if (st.type == tDirectory) {
-            sink << "type" << "directory";
+            frame << "type" << "directory";
 
             /* If we're on a case-insensitive system like macOS, undo
                the case hack applied by restorePath(). */
@@ -104,13 +184,14 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
                 auto dumpEntry = [&](const std::string & name, const std::string & onDisk) {
                     auto entryFilterPath = filterPath / name;
                     if (filter(entryFilterPath.abs())) {
-                        sink << "entry" << "(" << "name" << name << "node";
+                        frame << "entry" << "(" << "name" << name << "node";
                         dump(
                             subdirAccessor,
                             subdirRelPath / onDisk,
                             name == onDisk ? std::move(entryFilterPath) : filterPath / onDisk,
                             depth + 1);
-                        sink << ")";
+                        frame << ")";
+                        frame.maybeFlush();
                     }
                 };
                 if (useCaseHack)
@@ -124,13 +205,22 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
         }
 
         else if (st.type == tSymlink)
-            sink << "type" << "symlink" << "target" << accessor.readLink(path);
+            frame << "type" << "symlink" << "target" << accessor.readLink(path);
 
         else
             throw Error("file '%s' has an unsupported type", path);
 
-        sink << ")";
-    }(*this, path, path, 0);
+        frame << ")";
+    };
+
+    try {
+        dump(*this, path, path, 0);
+    } catch (...) {
+        frame.flush();
+        throw;
+    }
+
+    frame.flush();
 }
 
 void ArchiveSettings::anchor() {}
