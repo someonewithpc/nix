@@ -1125,6 +1125,34 @@ listxattrat and lazy paths -16.3%, name map -3.3%, filter path -1.5% (each
 against the one before). narHash, narSize and references match across 102 tip
 and fe-t2b builds
 
+### fe-t2c landing check, 2026-12-03
+
+Four commits and a test on fast-eval 05685a8bb that cut the NAR dump's cost
+when a built output is registered (`work/ocean/land-10.md`): the dump gathers
+its framing in a local buffer instead of three sink calls per string, reuses
+one accessor path and one filter path per directory, reads symlinks without a
+CanonPath or a zeroed 1 KiB vector, and skips lstat for entries that readdir
+typed as symlinks or directories when the accessor says its types are exact
+(only PosixDirectorySourceAccessor without mtime tracking). Gates on the branch
+tip: nix-util-tests (both), nix-store-tests, nix-fetchers-tests and
+nix-expr-tests, 5 passed; the main and local-overlay-store functional suites,
+145 passed, 0 failed, 6 skipped. T0 `-s all`: 0 of 1507 cases differ. The
+beryllium system drvPath matches base. The packaged build of nix-util,
+nix-store, nix-cli and nix-util-tests passes
+
+System-path copy build in a private store, instructions:u of the whole process
+tree, interleaved medians against the tip:
+
+| Run | tip | fe-t2c | change |
+|---|---|---|---|
+| dev, user namespace, 5 runs | 1.1850 G | 1.0119 G | -14.6% |
+| dev, rootless, 5 runs | 1.1852 G | 1.0108 G | -14.7% |
+| packaged, rootless, 5 runs | 1.1763 G, 2.94 s task-clock | 1.0001 G, 2.89 s | -15.0% |
+
+Per commit, user namespace, dev: framing -8.5%, paths -0.75%, readLink -3.2%,
+lstat skip -2.9% and 44,873 fewer fstatat calls (each against the one before).
+narHash, narSize and references match across 45 tip and fe-t2c builds
+
 ## Left to do
 
 - Decide on mimalloc eager commit, which is most of the memory the
