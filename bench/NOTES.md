@@ -1043,6 +1043,32 @@ callFunction, ExprVar::eval and the layered iterator shrink and ExprCall::eval,
 eqValues and GC_push_contents_hdr grow, so in the dev build inlining moves the work
 more than it removes it. Peak RSS is within 0.5% (1551 to 1555 MB)
 
+### fe-prim landing check, 2026-12-03
+
+Twelve commits on fast-eval 7e3ed89d1 (prim-1 to prim-9, `work/ocean/land-5.md`
+has the per-commit micro numbers). Gates on the branch tip: nix-expr-tests and
+lang 2 passed, 0 failed, on the dev build and on an ASan and UBSan build (no
+reports). T0 `-s all`: 0 of 1507 cases differ. The beryllium system drvPath
+matches base. fromTOML differential test: 401 files and 7,980 mutants, 0
+mismatches, table order included. builtins.match differential test: the 79
+eval regexes on their 34,854 real subjects, 193 nixpkgs regexes, and 1,926
+random patterns on 1.26 M strings, 0 mismatches
+
+Interleaved medians, `work/scratch/prim/` in the fe-prim worktree. Packaged
+builds against the packaged f4d5da4 (7e3ed89d1 minus NOTES); dev builds against
+fe-interp's build of 7e3ed89d1:
+
+| Run | packaged tip | packaged fe-prim | dev tip | dev fe-prim |
+|---|---|---|---|---|
+| system, read-only, 7 runs | 40.98 G, 21.45 G cycles, 4.19 s | 37.59 G, 19.73 G, 3.90 s | 41.66 G | 37.99 G |
+| t2 read-only, 7 runs | 40.91 G, 22.48 G, 4.54 s | 37.48 G, 21.01 G, 4.28 s | 41.60 G | 37.93 G |
+| hello, read-only, 15 runs | 0.576 G, 0.342 G, 145 ms | 0.547 G, 0.316 G, 137 ms | 0.592 G | 0.560 G |
+
+Instructions:u, cycles:u, wall. The packaged build drops 8.3% instructions and
+8.0% cycles on the system eval and 5.0% instructions on hello. Wall and cycles
+ran at load 14 to 25, so read them loosely. Peak RSS: system 1548 to 1550 MB,
+hello 93 to 87 MB
+
 ## Left to do
 
 - Decide on mimalloc eager commit, which is most of the memory the
