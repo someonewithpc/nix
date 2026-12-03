@@ -84,9 +84,11 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
 
             /* If we're on a case-insensitive system like macOS, undo
                the case hack applied by restorePath(). */
+            auto entries = accessor.readDirectory(path);
+            bool useCaseHack = archiveSettings.useCaseHack;
             StringMap unhacked;
-            for (auto & i : accessor.readDirectory(path))
-                if (archiveSettings.useCaseHack) {
+            if (useCaseHack)
+                for (auto & i : entries) {
                     std::string name(i.first);
                     size_t pos = i.first.find(caseHackSuffix);
                     if (pos != std::string::npos) {
@@ -96,16 +98,23 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
                     if (!unhacked.emplace(name, i.first).second)
                         throw Error(
                             "file name collision between '%s' and '%s'", (path / unhacked[name]), (path / i.first));
-                } else
-                    unhacked.emplace(i.first, i.first);
+                }
 
             accessor.readDirectory(path, [&](SourceAccessor & subdirAccessor, const CanonPath & subdirRelPath) {
-                for (auto & i : unhacked)
-                    if (filter((filterPath / i.first).abs())) {
-                        sink << "entry" << "(" << "name" << i.first << "node";
-                        dump(subdirAccessor, subdirRelPath / i.second, filterPath / i.second, depth + 1);
+                auto dumpEntry = [&](const std::string & name, const std::string & onDisk) {
+                    if (filter((filterPath / name).abs())) {
+                        sink << "entry" << "(" << "name" << name << "node";
+                        dump(subdirAccessor, subdirRelPath / onDisk, filterPath / onDisk, depth + 1);
                         sink << ")";
                     }
+                };
+                if (useCaseHack)
+                    for (auto & i : unhacked)
+                        dumpEntry(i.first, i.second);
+                else
+                    /* Without the case hack, the names map to themselves in the same order. */
+                    for (auto & i : entries)
+                        dumpEntry(i.first, i.first);
             });
         }
 
