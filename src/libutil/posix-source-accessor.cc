@@ -613,6 +613,8 @@ try {
     auto [parentFd, parentFdOwning] = openParentAndUpsert(path, /*ignoreMissing=*/false);
 
     try {
+        if (path.rel().find('/') == std::string_view::npos)
+            return readLinkAt(parentFd, path);
         return readLinkAt(parentFd, CanonPath(path.baseName().value()));
     } catch (SysError & e) {
         if (e.errNo == EINVAL)

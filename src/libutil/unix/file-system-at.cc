@@ -284,16 +284,21 @@ AutoCloseFD openFileEnsureBeneathNoSymlinks(
 OsString readLinkAt(Descriptor dirFd, const CanonPath & path)
 {
     assert(!path.rel().starts_with('/')); /* Just in case the invariant is somehow broken. */
-    std::vector<char> buf;
+    char stackBuf[PATH_MAX / 4];
+    std::vector<char> heapBuf;
     for (ssize_t bufSize = PATH_MAX / 4; true; bufSize += bufSize / 2) {
         checkInterrupt();
-        buf.resize(bufSize);
-        ssize_t rlSize = ::readlinkat(dirFd, path.rel_c_str(), buf.data(), bufSize);
+        char * buf = stackBuf;
+        if (bufSize > (ssize_t) sizeof(stackBuf)) {
+            heapBuf.resize(bufSize);
+            buf = heapBuf.data();
+        }
+        ssize_t rlSize = ::readlinkat(dirFd, path.rel_c_str(), buf, bufSize);
         if (rlSize == -1) {
             throw SysError(
                 [&] { return HintFmt("reading symbolic link %1%", PathFmt(descriptorToPath(dirFd) / path.rel())); });
         } else if (rlSize < bufSize)
-            return {buf.data(), static_cast<std::size_t>(rlSize)};
+            return {buf, static_cast<std::size_t>(rlSize)};
     }
 }
 
