@@ -102,9 +102,14 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
 
             accessor.readDirectory(path, [&](SourceAccessor & subdirAccessor, const CanonPath & subdirRelPath) {
                 auto dumpEntry = [&](const std::string & name, const std::string & onDisk) {
-                    if (filter((filterPath / name).abs())) {
+                    auto entryFilterPath = filterPath / name;
+                    if (filter(entryFilterPath.abs())) {
                         sink << "entry" << "(" << "name" << name << "node";
-                        dump(subdirAccessor, subdirRelPath / onDisk, filterPath / onDisk, depth + 1);
+                        dump(
+                            subdirAccessor,
+                            subdirRelPath / onDisk,
+                            name == onDisk ? std::move(entryFilterPath) : filterPath / onDisk,
+                            depth + 1);
                         sink << ")";
                     }
                 };
