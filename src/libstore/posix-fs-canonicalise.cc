@@ -11,6 +11,11 @@
 
 #include <sys/stat.h>
 
+#ifndef _WIN32
+#  include <dirent.h>
+#  include <fcntl.h>
+#endif
+
 namespace nix {
 
 static constexpr time_t mtimeStore = 1; /* 1 second into the epoch */
@@ -113,6 +118,124 @@ stripXAttrs(const T & pathOrFd, const StringSet & ignoredAcls, FinalSymlink fina
 
 #endif
 
+#ifndef _WIN32
+
+static void canonicalisePathMetaDataAt(
+    Descriptor parentFd,
+    const char * name,
+    const std::filesystem::path & path,
+    const CanonicalizePathMetadataOptions & options,
+    InodesSeen & inodesSeen)
+{
+    checkInterrupt();
+
+#  ifdef __APPLE__
+    /* Remove flags, in particular UF_IMMUTABLE which would prevent
+       the file from being garbage-collected. FIXME: Use
+       setattrlist() to remove other attributes as well. */
+    if (lchflags(path.c_str(), 0)) {
+        if (errno != ENOTSUP)
+            throw SysError("clearing flags of path %1%", PathFmt(path));
+    }
+#  endif
+
+    PosixStat st;
+    if (::fstatat(parentFd, name, &st, AT_SYMLINK_NOFOLLOW) == -1)
+        throw SysError("getting status of %s", PathFmt(path));
+
+    /* Really make sure that the path is of a supported type. */
+    if (!(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)))
+        throw Error("file %1% has an unsupported type", PathFmt(path));
+
+#  if NIX_SUPPORT_ACL
+    stripXAttrs(path, options.ignoredAcls);
+#  endif
+
+    /* Fail if the file is not owned by the build user.  This prevents
+       us from messing up the ownership/permissions of files
+       hard-linked into the output (e.g. "ln /etc/shadow $out/foo").
+       However, ignore files that we chown'ed ourselves previously to
+       ensure that we don't fail on hard links within the same build
+       (i.e. "touch $out/foo; ln $out/foo $out/bar"). */
+    if (options.uidRange && (st.st_uid < options.uidRange->first || st.st_uid > options.uidRange->second)) {
+        if (S_ISDIR(st.st_mode) || !inodesSeen.count(Inode(st.st_dev, st.st_ino)))
+            throw BuildError(BuildResult::Failure::OutputRejected, "invalid ownership on file %1%", PathFmt(path));
+        mode_t mode = st.st_mode & ~S_IFMT;
+        assert(
+            S_ISLNK(st.st_mode)
+            || (st.st_uid == geteuid() && (mode == 0444 || mode == 0555) && st.st_mtime == mtimeStore));
+        return;
+    }
+
+    inodesSeen.insert(Inode(st.st_dev, st.st_ino));
+
+    if (!S_ISLNK(st.st_mode)) {
+        mode_t mode = st.st_mode & ~S_IFMT;
+        bool isDir = S_ISDIR(st.st_mode);
+        if ((mode != 0444 || isDir) && mode != 0555) {
+            mode = (st.st_mode & S_IFMT) | 0444 | (st.st_mode & S_IXUSR || isDir ? 0111 : 0);
+            if (::fchmodat(parentFd, name, mode, 0) == -1)
+                throw SysError("setting permissions on %s", PathFmt(path));
+        }
+    }
+
+    if (st.st_mtime != mtimeStore) {
+        struct ::timespec times[2] = {
+            {.tv_sec = st.st_atime, .tv_nsec = 0},
+            {.tv_sec = mtimeStore, .tv_nsec = 0},
+        };
+        if (::utimensat(parentFd, name, times, AT_SYMLINK_NOFOLLOW) == -1)
+            throw SysError("changing modification time of %s (using `utimensat`)", PathFmt(path));
+    }
+
+    /* Change ownership to the current uid. */
+    if (st.st_uid != geteuid()) {
+        if (::fchownat(parentFd, name, geteuid(), getegid(), AT_SYMLINK_NOFOLLOW) == -1)
+            throw SysError("changing owner of %1% to %2%", PathFmt(path), geteuid());
+    }
+
+    if (S_ISDIR(st.st_mode)) {
+        AutoCloseFD dirFd = ::openat(parentFd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (!dirFd)
+            throw SysError("opening directory %s", PathFmt(path));
+        AutoCloseDir dir(::fdopendir(dirFd.get()));
+        if (!dir)
+            throw SysError("opening directory %s", PathFmt(path));
+        dirFd.release();
+        const ::dirent * dirent;
+        while (errno = 0, dirent = ::readdir(dir.get())) {
+            std::string_view childName = dirent->d_name;
+            if (childName == "." || childName == "..")
+                continue;
+            canonicalisePathMetaDataAt(::dirfd(dir.get()), dirent->d_name, path / childName, options, inodesSeen);
+        }
+        if (errno)
+            throw SysError("reading directory %s", PathFmt(path));
+    }
+}
+
+static void canonicalisePathMetaData_(
+    const std::filesystem::path & path, CanonicalizePathMetadataOptions options, InodesSeen & inodesSeen)
+{
+    auto parent = path.parent_path();
+    AutoCloseFD parentFd;
+    if (!parent.empty()) {
+        parentFd = ::open(parent.c_str(), O_DIRECTORY | O_CLOEXEC |
+#  ifdef O_PATH
+                                              O_PATH
+#  else
+                                              O_RDONLY
+#  endif
+        );
+        if (!parentFd)
+            throw SysError("opening directory %s", PathFmt(parent));
+    }
+    canonicalisePathMetaDataAt(
+        parent.empty() ? AT_FDCWD : parentFd.get(), path.filename().c_str(), path, options, inodesSeen);
+}
+
+#else
+
 static void canonicalisePathMetaData_(
     const std::filesystem::path & path, CanonicalizePathMetadataOptions options, InodesSeen & inodesSeen)
 {
@@ -175,6 +298,8 @@ static void canonicalisePathMetaData_(
         }
     }
 }
+
+#endif
 
 void canonicalisePathMetaData(
     const std::filesystem::path & path, CanonicalizePathMetadataOptions options, InodesSeen & inodesSeen)
