@@ -1457,6 +1457,7 @@ public:
         return isa<tListSmall>() ? ListView(getStorage<SmallList>()) : ListView(getStorage<List>());
     }
 
+    [[gnu::always_inline]]
     size_t listSize() const noexcept
     {
         return isa<tListSmall>() ? (getStorage<SmallList>()[1] == nullptr ? 1 : 2) : getStorage<List>().size;
@@ -1502,11 +1503,13 @@ public:
         return getStorage<ExternalValueBase *>();
     }
 
+    [[gnu::always_inline]]
     const Bindings * attrs() const noexcept
     {
         return getStorage<const Bindings *>();
     }
 
+    [[gnu::always_inline]]
     const PrimOp * primOp() const noexcept
     {
         return getStorage<PrimOp *>();
@@ -1527,21 +1530,25 @@ public:
         return getStorage<NixFloat>();
     }
 
+    [[gnu::always_inline]]
     Lambda lambda() const noexcept
     {
         return getStorage<Lambda>();
     }
 
+    [[gnu::always_inline]]
     ClosureThunk thunk() const noexcept
     {
         return getStorage<ClosureThunk>();
     }
 
+    [[gnu::always_inline]]
     PrimOpApplicationThunk primOpApp() const noexcept
     {
         return getStorage<PrimOpApplicationThunk>();
     }
 
+    [[gnu::always_inline]]
     FunctionApplicationThunk app() const noexcept
     {
         return getStorage<FunctionApplicationThunk>();
