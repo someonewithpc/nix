@@ -455,6 +455,8 @@ struct GitRepoImpl : GitRepo, std::enable_shared_from_this<GitRepoImpl>
      */
     git_odb_backend * packBackend = nullptr;
 
+    bool wrotePack = false;
+
     /**
      * Read the pack directory only the once, when this repo was created
      * (`git_odb_backend_pack` does that), rather than re-scanning it
@@ -623,6 +625,7 @@ struct GitRepoImpl : GitRepo, std::enable_shared_from_this<GitRepoImpl>
 
         if (git_indexer_commit(indexer.get(), &stats))
             throw GitError("committing git packfile index");
+        wrotePack = true;
 
         if (git_mempack_reset(mempackBackend))
             throw GitError("resetting git mempack backend");
@@ -634,6 +637,36 @@ struct GitRepoImpl : GitRepo, std::enable_shared_from_this<GitRepoImpl>
             stats.total_deltas);
 
         checkInterrupt();
+    }
+
+    /**
+     * libgit2 looks an object up in each packfile in turn, and every
+     * fetch into the tarball cache adds packfiles, so every lookup gets
+     * slower as the cache grows (#11444). A multi-pack-index makes it
+     * one lookup. This handle's own backend may not see the packfiles
+     * just written, so a fresh one writes the index.
+     */
+    void writeMultiPackIndex()
+    {
+        git_odb_backend * backend = nullptr;
+#if LIBGIT2_VERSION_CHECK(2, 0, 0)
+        git_odb_backend_pack_options packOpts = GIT_ODB_OPTIONS_INIT;
+        packOpts.oid_type = git_repository_oid_type(repo.get());
+#endif
+        if (git_odb_backend_pack(
+                &backend,
+                (path / "objects").string().c_str()
+#if LIBGIT2_VERSION_CHECK(2, 0, 0)
+                    , &packOpts // NOFORMAT
+#endif
+                ))
+            throw GitError("opening the pack backend of %s", PathFmt(path));
+        Finally freeBackend([&]() { backend->free(backend); });
+
+        /* Another process writing the index at the same time holds its
+           lock, and then this one has nothing to add */
+        if (backend->writemidx(backend))
+            debug("could not write the multi-pack-index of %s: %s", PathFmt(path), git_error_last()->message);
     }
 
     std::unique_ptr<merkle::DirectorySinkWithFinalize> makeDirectorySink() override;
@@ -1629,6 +1662,8 @@ struct GitRepoPoolImpl : GitRepoPool
      */
     bool disablePackRefresh = true;
 
+    bool wrotePack = false;
+
     Pool<GitRepoImpl> pool;
 
     /**
@@ -1695,6 +1730,8 @@ struct GitRepoPoolImpl : GitRepoPool
         for (auto & repo : repos)
             workers.enqueue([repo]() { repo->flush(); });
         workers.process();
+        for (auto & repo : repos)
+            wrotePack |= repo->wrotePack;
 
         /* Opened after the flush, so that it sees those packfiles. */
         singleRepo = make_ref<GitRepoImpl>(path, options);
@@ -1714,6 +1751,9 @@ struct GitRepoPoolImpl : GitRepoPool
 
         // Flush the directory repo's mempack to disk.
         singleRepo->flush();
+        if ((wrotePack || singleRepo->wrotePack) && options.packfilesOnly)
+            singleRepo->writeMultiPackIndex();
+        wrotePack = false;
         singleRepo.reset();
         disablePackRefresh = true;
     }

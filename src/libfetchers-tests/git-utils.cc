@@ -231,6 +231,31 @@ TEST_F(GitUtilsTest, verify_reads_per_repository)
             "object hash mismatch - expected " + good.gitRev() + " but got " + std::string(git_oid_tostr_s(&evilOid)))));
 }
 
+TEST_F(GitUtilsTest, packfiles_only_pool_writes_multi_pack_index)
+{
+    auto dir = tmpDir / "packed";
+    GitRepo::Options options{.create = true, .bare = true, .packfilesOnly = true, .verifyReads = false};
+    auto midx = dir / "objects" / "pack" / "multi-pack-index";
+
+    auto first = GitRepoPool::create(dir, options);
+    auto a = writeString(*first, "first");
+    first->flush();
+    ASSERT_TRUE(std::filesystem::exists(midx));
+
+    auto second = GitRepoPool::create(dir, options);
+    auto b = writeString(*second, "second");
+    second->flush();
+
+    size_t packs = 0;
+    for (auto & entry : std::filesystem::directory_iterator(dir / "objects" / "pack"))
+        packs += entry.path().extension() == ".pack";
+    EXPECT_EQ(packs, 2u);
+
+    auto repo = GitRepo::openRepo(dir, options);
+    EXPECT_TRUE(repo->hasObject(a.hash));
+    EXPECT_TRUE(repo->hasObject(b.hash));
+}
+
 TEST(GitUtils, isLegalRefName)
 {
     ASSERT_TRUE(isLegalRefName("A/b"));
