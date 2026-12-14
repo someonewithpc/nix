@@ -211,4 +211,39 @@ TEST_F(FSSourceAccessorTest, RestoreSinkSymlinkAtRoot)
     EXPECT_THAT(makeFSSourceAccessor(linkPath), testing::HasSymlink(CanonPath::root, "symlink_target"));
 }
 
+TEST(SourceAccessor, resolveSymlinks)
+{
+    MemorySourceAccessor fs;
+    MemorySink sink{fs};
+    sink.createDirectory(CanonPath::root);
+    sink.createDirectory(CanonPath("/a"));
+    sink.createDirectory(CanonPath("/a/b"));
+    sink.createRegularFile(CanonPath("/a/b/f"), [](CreateRegularFileSink & f) { f("x"); });
+    sink.createSymlink(CanonPath("/rel"), "a/b");
+    sink.createSymlink(CanonPath("/a/up"), "../a/./b");
+    sink.createSymlink(CanonPath("/a/abs"), "/a/b/f");
+    sink.createSymlink(CanonPath("/a/chain"), "up");
+    sink.createSymlink(CanonPath("/loop"), "loop");
+
+    auto full = [&](std::string_view p) { return fs.resolveSymlinks(CanonPath(p)).abs(); };
+    auto anc = [&](std::string_view p) {
+        return fs.resolveSymlinks(CanonPath(p), SymlinkResolution::Ancestors).abs();
+    };
+
+    EXPECT_EQ(full("/"), "/");
+    EXPECT_EQ(full("/a/b/f"), "/a/b/f");
+    EXPECT_EQ(full("/missing/x"), "/missing/x");
+    EXPECT_EQ(full("/rel/f"), "/a/b/f");
+    EXPECT_EQ(full("/rel"), "/a/b");
+    EXPECT_EQ(anc("/rel"), "/rel");
+    EXPECT_EQ(full("/a/up/f"), "/a/b/f");
+    EXPECT_EQ(full("/a/chain/f"), "/a/b/f");
+    EXPECT_EQ(full("/a/abs"), "/a/b/f");
+    EXPECT_EQ(anc("/a/abs"), "/a/abs");
+    EXPECT_EQ(anc("/rel/f"), "/a/b/f");
+    EXPECT_THROW(full("/loop"), Error);
+    EXPECT_EQ(anc("/loop"), "/loop");
+    EXPECT_THROW(full("/loop/x"), Error);
+}
+
 } // namespace nix
