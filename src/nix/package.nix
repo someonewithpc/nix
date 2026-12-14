@@ -19,6 +19,7 @@
   nix-util-c,
 
   mimalloc,
+  boost,
 
   # Configuration Options
 
@@ -53,6 +54,7 @@
         "libzstd"
         "libbrotlienc"
         "libbrotlidec"
+        "${lib.getLib boost}/lib/libboost_iostreams.so"
       ],
 }:
 
