@@ -38,6 +38,16 @@
   # Whether to link the Nix libraries statically, which needs them built with
   # `default_library=both`. C++ plugins that link the shared libraries break.
   withStaticNixLibraries ? false,
+  # Libraries that nix loads on first use instead of at start-up. A
+  # command that never fetches or unpacks skips loading them and the
+  # libraries they pull in
+  lazyLibraries ?
+    lib.optionals (withStaticNixLibraries && stdenv.hostPlatform.isLinux && stdenv.hostPlatform.isx86_64)
+      [
+        "libcurl"
+        "libgit2"
+        "libarchive"
+      ],
 }:
 
 let
@@ -124,9 +134,31 @@ mkMesonExecutable (finalAttrs: {
     (lib.mesonEnable "mimalloc" withMimalloc)
     (lib.mesonBool "plugin-c-api" withPluginCApi)
     (lib.mesonBool "static-nix-libraries" withStaticNixLibraries)
+    (lib.mesonOption "lazy-libraries" (lib.concatStringsSep "," lazyLibraries))
   ];
 
-  postInstall = lib.optionalString stdenv.hostPlatform.isStatic ''
+  postInstall =
+    lib.optionalString (lazyLibraries != [ ]) ''
+      # nix calls these libraries through stubs that load them, so it
+      # needn't name them. Running it checks that nothing else in nix
+      # refers to them
+      for needed in $(patchelf --print-needed $out/bin/nix); do
+        case "$needed" in
+          ${lib.concatMapStringsSep "|" (
+              l:
+              if lib.hasInfix "/" l then
+                "${baseNameOf l}.*"
+              else
+                "${if lib.hasPrefix "lib" l then l else "lib${l}"}.so.*"
+            ) lazyLibraries})
+            patchelf --remove-needed "$needed" $out/bin/nix ;;
+        esac
+      done
+    ''
+    + lib.optionalString (lazyLibraries != [ ] && stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+      $out/bin/nix --version > /dev/null
+    ''
+    + lib.optionalString stdenv.hostPlatform.isStatic ''
     mkdir -p $out/nix-support
     echo "file binary-dist $out/bin/nix" >> $out/nix-support/hydra-build-products
   '';
