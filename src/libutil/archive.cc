@@ -119,11 +119,22 @@ struct NarFramer
 
 } // namespace
 
-void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & filter)
+/**
+ * Without `withContents`, regular files are left out, but the filter
+ * sees the same paths in the same order.
+ */
+static void dumpPathImpl(
+    SourceAccessor & self, const CanonPath & path, Sink & sink, PathFilter & filter, bool withContents)
 {
+    using enum SourceAccessor::Type;
+    using Stat = SourceAccessor::Stat;
+    using DirEntry = SourceAccessor::DirEntry;
+
     NarFramer frame{sink};
 
-    auto dumpContents = [&frame](SourceAccessor & accessor, const CanonPath & path) {
+    auto dumpContents = [&frame, withContents](SourceAccessor & accessor, const CanonPath & path) {
+        if (!withContents)
+            return;
         frame << "contents";
         std::optional<uint64_t> size;
         accessor.readFile(path, frame.sink, [&](uint64_t _size) {
@@ -225,13 +236,24 @@ void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & 
     };
 
     try {
-        dump(*this, path, path, 0, std::nullopt);
+        dump(self, path, path, 0, std::nullopt);
     } catch (...) {
         frame.flush();
         throw;
     }
 
     frame.flush();
+}
+
+void SourceAccessor::dumpPath(const CanonPath & path, Sink & sink, PathFilter & filter)
+{
+    dumpPathImpl(*this, path, sink, filter, true);
+}
+
+void SourceAccessor::walkFiltered(const CanonPath & path, PathFilter & filter)
+{
+    NullSink sink;
+    dumpPathImpl(*this, path, sink, filter, false);
 }
 
 void ArchiveSettings::anchor() {}

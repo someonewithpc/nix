@@ -192,6 +192,12 @@ public:
 
     virtual void dumpPath(const CanonPath & path, Sink & sink, PathFilter & filter = defaultPathFilter);
 
+    /**
+     * Call `filter` on the paths `dumpPath()` would, in the same order,
+     * without reading any file.
+     */
+    void walkFiltered(const CanonPath & path, PathFilter & filter);
+
     Hash
     hashPath(const CanonPath & path, PathFilter & filter = defaultPathFilter, HashAlgorithm ha = HashAlgorithm::SHA256);
 
