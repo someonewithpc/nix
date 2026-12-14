@@ -59,6 +59,7 @@ headers = [ config_pub_h ] + files(
   'json-non-null.hh',
   'json-text.hh',
   'json-utils.hh',
+  'lazy-libraries.hh',
   'library-versions.hh',
   'logging.hh',
   'lru-cache.hh',

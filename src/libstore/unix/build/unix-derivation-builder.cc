@@ -2,6 +2,7 @@
 #include "nix/util/configuration.hh"
 #include "nix/util/file-system-at.hh"
 #include "nix/util/file-system.hh"
+#include "nix/util/lazy-libraries.hh"
 #include "nix/store/local-store.hh"
 #include "nix/util/processes.hh"
 #include "nix/store/builtins.hh"
@@ -390,6 +391,9 @@ std::optional<Descriptor> UnixDerivationBuilderImpl::startBuild()
         throw SysError("unlocking pseudoterminal");
 
     buildResult.startTime = time(nullptr);
+
+    /* The child may enter a sandbox where it can't load them */
+    loadLazyLibraries();
 
     /* Start a child process to build the derivation. */
     startChild();

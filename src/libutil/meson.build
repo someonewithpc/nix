@@ -192,6 +192,7 @@ sources = [ config_priv_h ] + files(
   'hilite.cc',
   'json-text.cc',
   'json-utils.cc',
+  'lazy-libraries.cc',
   'library-versions.cc',
   'logging.cc',
   'memory-source-accessor.cc',

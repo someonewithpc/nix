@@ -1,6 +1,7 @@
 ///@file
 
 #include "nix/util/signals.hh"
+#include "nix/util/lazy-libraries.hh"
 #include "nix/cmd/command.hh"
 #include "nix/main/shared.hh"
 #include "nix/store/local-store.hh"
@@ -655,6 +656,10 @@ static void runDaemon(
 {
     // Disable caching since the client already does that.
     storeConfig->pathInfoCacheSize = 0;
+
+    /* Connection handlers are forked children, which shouldn't have to
+       load libraries */
+    loadLazyLibraries();
 
     std::visit(
         overloaded{
