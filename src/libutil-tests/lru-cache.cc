@@ -140,4 +140,19 @@ TEST(LRUCache, eraseFromNonEmptyCache)
     ASSERT_EQ(c.size(), 0u);
     ASSERT_EQ(c.get("one").value_or("empty"), "empty");
 }
+TEST(LRUCache, hashedEvictsLeastRecentlyUsed)
+{
+    LRUCache<std::string, int, std::less<>, true> c(2);
+    c.upsert(std::string("a"), 1);
+    c.upsert(std::string("b"), 2);
+    ASSERT_EQ(c.get(std::string("a")), 1);
+    c.upsert(std::string("c"), 3);
+    ASSERT_EQ(c.size(), 2u);
+    ASSERT_EQ(c.get(std::string("b")), std::nullopt);
+    ASSERT_EQ(c.get(std::string("a")), 1);
+    ASSERT_EQ(c.get(std::string("c")), 3);
+    ASSERT_TRUE(c.erase(std::string("a")));
+    ASSERT_EQ(c.size(), 1u);
+}
+
 } // namespace nix

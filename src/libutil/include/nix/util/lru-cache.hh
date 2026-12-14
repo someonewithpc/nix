@@ -3,6 +3,8 @@
 
 #include <cassert>
 #include <map>
+#include <type_traits>
+#include <unordered_map>
 #include <list>
 #include <optional>
 
@@ -10,8 +12,11 @@ namespace nix {
 
 /**
  * A simple least-recently used cache. Not thread-safe.
+ *
+ * With `Hashed`, the index is a hash map, for keys such as long paths
+ * that are slow to compare.
  */
-template<typename Key, typename Value, typename Compare = std::less<>>
+template<typename Key, typename Value, typename Compare = std::less<>, bool Hashed = false>
 class LRUCache
 {
 private:
@@ -22,7 +27,10 @@ private:
     // and LRU.
     struct LRUIterator;
 
-    using Data = std::map<Key, std::pair<LRUIterator, Value>, Compare>;
+    using Data = std::conditional_t<
+        Hashed,
+        std::unordered_map<Key, std::pair<LRUIterator, Value>>,
+        std::map<Key, std::pair<LRUIterator, Value>, Compare>>;
     using LRU = std::list<typename Data::iterator>;
 
     struct LRUIterator

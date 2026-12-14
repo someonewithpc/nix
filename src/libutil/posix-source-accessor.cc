@@ -206,7 +206,7 @@ private:
     AutoCloseFD dirFd;
     std::filesystem::path fsPath;
 
-    std::shared_ptr<Sync<LRUCache<CanonPath, ref<AutoCloseFD>>>> dirFdCache;
+    std::shared_ptr<Sync<LRUCache<CanonPath, ref<AutoCloseFD>, std::less<>, true>>> dirFdCache;
 
     static inline std::atomic<unsigned> globalDirFdCount = 0;
 
@@ -299,7 +299,7 @@ public:
         setPathDisplay(fsPath.generic_string());
 
         if (dirFdCacheSize)
-            dirFdCache = std::make_shared<Sync<LRUCache<CanonPath, ref<AutoCloseFD>>>>(dirFdCacheSize);
+            dirFdCache = std::make_shared<Sync<LRUCache<CanonPath, ref<AutoCloseFD>, std::less<>, true>>>(dirFdCacheSize);
     }
 
     PosixDirectorySourceAccessor(PosixDirectorySourceAccessor &&) = delete;
