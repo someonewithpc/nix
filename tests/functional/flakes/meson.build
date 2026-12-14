@@ -33,6 +33,7 @@ suites += {
     'symlink-paths.sh',
     'debugger.sh',
     'source-paths.sh',
+    'filtered-copy-cache.sh',
     'old-lockfiles.sh',
     'trace-ifd.sh',
     'get-flake.sh',
