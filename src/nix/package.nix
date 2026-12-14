@@ -57,6 +57,7 @@ mkMesonExecutable (finalAttrs: {
       ./.version
       ./meson.build
       ./meson.options
+      ./lazy-libraries/gen.py
 
       # Symbolic links to other dirs
       ## exes

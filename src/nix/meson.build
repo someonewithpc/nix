@@ -212,6 +212,38 @@ endif
 
 include_dirs = [ include_directories('.') ]
 
+lazy_libraries = get_option('lazy-libraries')
+if lazy_libraries.length() > 0
+  if host_machine.system() != 'linux' or host_machine.cpu_family() != 'x86_64'
+    error('lazy-libraries needs Linux on x86-64')
+  endif
+  add_languages('c', native : false)
+  python = import('python').find_installation()
+  foreach entry : lazy_libraries
+    # A pkg-config name, or the path of a library that has none
+    if entry.contains('/')
+      name = import('fs').stem(entry)
+      library = entry
+    else
+      name = entry
+      library = dependency(name).get_variable('libdir') / (name.startswith('lib') ? name : 'lib' + name) + '.so'
+    endif
+    sources += custom_target(
+      'lazy-' + name,
+      input : 'lazy-libraries/gen.py',
+      output : [ name + '-lazy.S', name + '-lazy.cc' ],
+      command : [
+        python,
+        '@INPUT@',
+        name.underscorify(),
+        library,
+        '@OUTPUT0@',
+        '@OUTPUT1@',
+      ],
+    )
+  endforeach
+endif
+
 nix_link_args = linker_export_flags
 # Statically linked, nix carries some 45k relative relocations, which ld.so
 # applies faster in the packed format

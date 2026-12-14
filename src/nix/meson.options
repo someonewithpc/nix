@@ -30,6 +30,13 @@ option(
 )
 
 option(
+  'lazy-libraries',
+  type : 'array',
+  value : [],
+  description : 'pkg-config names, or paths, of libraries that nix loads when it first calls into them, not at start. Linux on x86-64 only. The libraries stay in the link, so whoever packages nix removes them from its dynamic section afterwards',
+)
+
+option(
   'bash-program',
   type : 'string',
   value : 'bash',
