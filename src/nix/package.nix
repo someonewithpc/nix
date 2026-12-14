@@ -47,6 +47,12 @@
         "libcurl"
         "libgit2"
         "libarchive"
+        "libblake3"
+        "libseccomp"
+        "lowdown"
+        "libzstd"
+        "libbrotlienc"
+        "libbrotlidec"
       ],
 }:
 
