@@ -7,6 +7,7 @@
 #include "nix/util/base-n.hh"
 #include "nix/util/environment-variables.hh"
 #include "nix/util/finally.hh"
+#include "nix/util/file-descriptor.hh"
 #include "nix/util/os-string.hh"
 #include "nix/util/processes.hh"
 #include "nix/util/signals.hh"
@@ -46,9 +47,16 @@
 #include <git2/tag.h>
 #include <git2/tree.h>
 
+#ifndef _WIN32
+#  include <fcntl.h>
+#  include <sys/stat.h>
+#endif
+
 #include <boost/unordered/concurrent_flat_set.hpp>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <boost/unordered/unordered_flat_set.hpp>
+#include <array>
+#include <charconv>
 #include <iostream>
 #include <regex>
 #include <ranges>
@@ -1902,11 +1910,39 @@ namespace {
 
 constexpr std::string_view workdirRecordVersion = "nix-git-workdir-2";
 
-std::string statLine(const std::filesystem::path & path)
+/**
+ * The fields of a stat that the record compares, formatted without
+ * allocating
+ */
+struct StatText
 {
-    auto st = maybeLstat(path);
-    if (!st)
-        return "-";
+    std::array<char, 192> buf;
+    size_t len = 0;
+
+    void put(char c)
+    {
+        if (len < buf.size())
+            buf[len++] = c;
+    }
+
+    void put(std::integral auto n)
+    {
+        len = std::to_chars(buf.data() + len, buf.data() + buf.size(), n).ptr - buf.data();
+    }
+
+    std::string_view view() const
+    {
+        return {buf.data(), len};
+    }
+};
+
+StatText formatStat(const std::optional<PosixStat> & st)
+{
+    StatText t;
+    if (!st) {
+        t.put('-');
+        return t;
+    }
 #if defined(__APPLE__)
     auto mtime = st->st_mtimespec, ctime = st->st_ctimespec;
 #elif defined(_WIN32)
@@ -1918,9 +1954,27 @@ std::string statLine(const std::filesystem::path & path)
 #else
     auto mtime = st->st_mtim, ctime = st->st_ctim;
 #endif
-    return std::to_string(st->st_mode) + ' ' + std::to_string(st->st_size) + ' ' + std::to_string(st->st_ino) + ' '
-           + std::to_string(st->st_dev) + ' ' + std::to_string(mtime.tv_sec) + '.' + std::to_string(mtime.tv_nsec)
-           + ' ' + std::to_string(ctime.tv_sec) + '.' + std::to_string(ctime.tv_nsec);
+    t.put(st->st_mode);
+    t.put(' ');
+    t.put(st->st_size);
+    t.put(' ');
+    t.put(st->st_ino);
+    t.put(' ');
+    t.put(st->st_dev);
+    t.put(' ');
+    t.put(mtime.tv_sec);
+    t.put('.');
+    t.put(mtime.tv_nsec);
+    t.put(' ');
+    t.put(ctime.tv_sec);
+    t.put('.');
+    t.put(ctime.tv_nsec);
+    return t;
+}
+
+std::string statLine(const std::filesystem::path & path)
+{
+    return std::string(formatStat(maybeLstat(path)).view());
 }
 
 std::filesystem::path workdirRecordPath(const std::filesystem::path & workdir)
@@ -1951,20 +2005,53 @@ std::optional<GitRepo::WorkdirInfo> readWorkdirRecord(const std::filesystem::pat
         return std::nullopt;
     }
 
-    auto lines = tokenizeString<std::vector<std::string>>(text, "\n");
+    /* Split in place, ending each line with a NUL, so that paths can
+       go to fstatat() as they are */
+    std::vector<std::string_view> lines;
+    for (size_t pos = 0; pos < text.size();) {
+        auto nl = text.find('\n', pos);
+        if (nl == text.npos)
+            nl = text.size();
+        else
+            text[nl] = 0;
+        if (nl > pos)
+            lines.emplace_back(text.data() + pos, nl - pos);
+        pos = nl + 1;
+    }
     if (lines.size() < 3 || lines[0] != workdirRecordVersion)
         return std::nullopt;
     auto startTime = string2Int<time_t>(lines[1]);
     if (!startTime)
         return std::nullopt;
 
+#ifndef _WIN32
+    AutoCloseFD workdirFd{::open(workdir.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)};
+#endif
+    auto stat = [&](char kind, std::string_view value) {
+#ifndef _WIN32
+        int dirFd = kind == 'g' ? AT_FDCWD : workdirFd.get();
+        if (dirFd != -1) {
+            std::optional<PosixStat> st{std::in_place};
+            if (::fstatat(dirFd, value.data(), &*st, AT_SYMLINK_NOFOLLOW)) {
+                if (errno != ENOENT && errno != ENOTDIR)
+                    throw SysError(
+                        "getting status of %s",
+                        PathFmt(kind == 'g' ? std::filesystem::path(value) : workdir / value));
+                st.reset();
+            }
+            return formatStat(st);
+        }
+#endif
+        return formatStat(maybeLstat(kind == 'g' ? std::filesystem::path(value) : workdir / value));
+    };
+
     GitRepo::WorkdirInfo info;
-    for (auto & line : std::ranges::subrange(lines.begin() + 2, lines.end())) {
+    for (auto line : std::ranges::subrange(lines.begin() + 2, lines.end())) {
         auto tab = line.find('\t');
         if (line.size() < 2 || line[1] != ' ' || tab == line.npos)
             return std::nullopt;
-        auto key = std::string_view(line).substr(2, tab - 2);
-        auto value = std::string_view(line).substr(tab + 1);
+        auto key = line.substr(2, tab - 2);
+        auto value = line.substr(tab + 1);
         switch (line[0]) {
         case 'h':
             if (key != "-")
@@ -1978,15 +2065,15 @@ std::optional<GitRepo::WorkdirInfo> readWorkdirRecord(const std::filesystem::pat
         case 'f':
         case 'm':
         case 'x': {
-            std::filesystem::path p = line[0] == 'g' ? std::filesystem::path(value) : workdir / value;
-            if (key != statLine(p) || racy(key, *startTime))
+            if (key != stat(line[0], value).view() || racy(key, *startTime))
                 return std::nullopt;
+            /* The record lists files in set order, so appending is cheap */
             if (line[0] == 'f' || line[0] == 'm')
-                info.files.insert(CanonPath(value));
+                info.files.emplace_hint(info.files.end(), value);
             if (line[0] == 'm')
-                info.dirtyFiles.insert(CanonPath(value));
+                info.dirtyFiles.emplace_hint(info.dirtyFiles.end(), value);
             if (line[0] == 'x')
-                info.deletedFiles.insert(CanonPath(value));
+                info.deletedFiles.emplace_hint(info.deletedFiles.end(), value);
             break;
         }
         case 's': {
