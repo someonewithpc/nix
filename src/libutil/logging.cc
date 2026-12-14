@@ -164,6 +164,8 @@ public:
 
 Verbosity verbosity = lvlInfo;
 
+std::atomic<uint64_t> shownMessages{0};
+
 static void writeFullLogging(Descriptor fd, std::string_view s) noexcept
 {
     try {
@@ -207,6 +209,8 @@ Activity::Activity(
     : logger(logger)
     , id(nextId++ + (((uint64_t) getPid()) << 32))
 {
+    if (lvl <= verbosity)
+        ++shownMessages;
     logger.startActivity(id, lvl, type, s, fields, parent);
 }
 

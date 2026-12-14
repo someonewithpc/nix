@@ -7,6 +7,7 @@
 #include "nix/util/finally.hh"
 #include "nix/util/fun.hh"
 
+#include <atomic>
 #include <filesystem>
 #include <span>
 #include <type_traits>
@@ -333,6 +334,13 @@ inline bool handleJSONLogMessage(
 extern Verbosity verbosity;
 
 /**
+ * How many messages, warnings and activities this process has passed to
+ * a logger at a level `verbosity` lets through. A caller can compare it
+ * before and after some work to tell whether that work showed anything
+ */
+extern std::atomic<uint64_t> shownMessages;
+
+/**
  * Print a message with the standard ErrorInfo format.
  * In general, use these 'log' macros for reporting problems that may require user
  * intervention or that need more explanation.  Use the 'print' macros for more
@@ -341,6 +349,7 @@ extern Verbosity verbosity;
 #define logErrorInfo(level, errorInfo...)      \
     do {                                       \
         if ((level) <= nix::verbosity) {       \
+            ++nix::shownMessages;              \
             logger->logEI((level), errorInfo); \
         }                                      \
     } while (0)
@@ -357,6 +366,7 @@ extern Verbosity verbosity;
     do {                                           \
         auto __lvl = level;                        \
         if (__lvl <= nix::verbosity) {             \
+            ++nix::shownMessages;                  \
             loggerParam->log(__lvl, fmt(args));    \
         }                                          \
     } while (0)
@@ -377,6 +387,7 @@ inline void warn(const std::string & fs, const Args &... args)
 {
     boost::format f(fs);
     formatHelper(f, args...);
+    ++shownMessages;
     logger->warn(f.str());
 }
 
