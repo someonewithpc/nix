@@ -104,8 +104,33 @@ CanonPath SourceAccessor::resolveSymlinks(const CanonPath & path, SymlinkResolut
     int linksAllowed = 1024;
 
     std::list<std::string> todo;
-    for (auto & c : path)
-        todo.push_back(std::string(c));
+
+    auto followLink = [&]() {
+        if (!linksAllowed--)
+            throw Error("infinite symlink recursion in path '%s'", showPath(path));
+        auto target = readLink(res);
+        if (std::filesystem::path(target).is_absolute()) {
+            res = CanonPath::root;
+        } else {
+            res.pop();
+        }
+        todo.splice(todo.begin(), tokenizeString<std::list<std::string>>(target, "/"));
+    };
+
+    /* A CanonPath has no empty, "." or ".." components, so walk it in
+       place until the first symlink */
+    for (auto i = path.begin(), end = path.end(); i != end;) {
+        res.push(*i);
+        ++i;
+        if (mode == SymlinkResolution::Full || i != end) {
+            if (auto st = maybeLstat(res); st && st->type == SourceAccessor::tSymlink) {
+                for (; i != end; ++i)
+                    todo.push_back(std::string(*i));
+                followLink();
+                break;
+            }
+        }
+    }
 
     while (!todo.empty()) {
         auto c = *todo.begin();
@@ -118,17 +143,8 @@ CanonPath SourceAccessor::resolveSymlinks(const CanonPath & path, SymlinkResolut
         } else {
             res.push(c);
             if (mode == SymlinkResolution::Full || !todo.empty()) {
-                if (auto st = maybeLstat(res); st && st->type == SourceAccessor::tSymlink) {
-                    if (!linksAllowed--)
-                        throw Error("infinite symlink recursion in path '%s'", showPath(path));
-                    auto target = readLink(res);
-                    if (std::filesystem::path(target).is_absolute()) {
-                        res = CanonPath::root;
-                    } else {
-                        res.pop();
-                    }
-                    todo.splice(todo.begin(), tokenizeString<std::list<std::string>>(target, "/"));
-                }
+                if (auto st = maybeLstat(res); st && st->type == SourceAccessor::tSymlink)
+                    followLink();
             }
         }
     }
