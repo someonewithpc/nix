@@ -12,6 +12,7 @@
 #include "nix/store/names.hh"
 #include "nix/store/path-references.hh"
 #include "nix/store/store-api.hh"
+#include "nix/util/signals.hh"
 #include "nix/util/configuration.hh"
 #include "nix/util/mounted-source-accessor.hh"
 #include "nix/store/build.hh"
@@ -1430,6 +1431,67 @@ static void prim_second(EvalState & state, CallSite callSite, Value * const * ar
  * Derivations
  *************************************************************/
 
+/* fetchurl gives some 8000 derivations of a NixOS system the same
+   impureEnvVars list, which derivationStrict turned into a JSON tree and
+   text for each. An entry holds a list's element array, keeping it
+   alive, so a hit means the same elements, already forced. Only lists of
+   strings without context are kept, whose conversion adds no context and
+   can't fail */
+namespace {
+
+struct StringListJSON
+{
+    Value * const * elems = nullptr;
+    size_t size = 0;
+    nlohmann::json tree;
+    std::string text;
+};
+
+thread_local std::vector<StringListJSON, traceable_allocator<StringListJSON>> stringListJSONCache(64);
+
+StringListJSON & stringListJSONSlot(Value * const * elems)
+{
+    return stringListJSONCache[(reinterpret_cast<uintptr_t>(elems) >> 4) & 63];
+}
+
+} // namespace
+
+static const StringListJSON * cachedStringListJSON(EvalState & state, Value & v, const PosIdx pos)
+{
+    {
+        /* As printValueAsJSON would, so that a miss behaves the same */
+        checkInterrupt();
+        auto _level = state.addCallDepth(pos);
+        state.forceValue(v, pos);
+    }
+    if (!v.isList() || v.listSize() <= 2)
+        return nullptr;
+    auto list = v.listView();
+    auto & slot = stringListJSONSlot(list.data());
+    if (slot.elems != list.data() || slot.size != list.size())
+        return nullptr;
+    return &slot;
+}
+
+static void rememberStringListJSON(Value & v, const nlohmann::json & tree)
+{
+    if (!v.isList() || v.listSize() <= 2)
+        return;
+    auto list = v.listView();
+    for (auto elem : list)
+        if (elem->type() != nString || elem->context())
+            return;
+    JSONTextWriter text;
+    text.value(tree);
+    if (!text.valid())
+        return;
+    auto & slot = stringListJSONSlot(list.data());
+    slot.elems = list.data();
+    slot.size = list.size();
+    slot.tree = tree;
+    slot.text = text.text();
+}
+
 static void derivationStrictInternal(EvalState & state, std::string_view name, const Bindings * attrs, Value & v);
 
 /* Construct (as a unobservable side effect) a Nix derivation
@@ -1683,9 +1745,15 @@ static void derivationStrictInternal(EvalState & state, std::string_view drvName
 
                     jsonObject->json.key(key);
                     if (isDerivationOptionAttr(key) && needOptionTrees()) {
-                        auto & j = jsonObject->options.structuredAttrs[std::string{key}] =
-                            printValueAsJSON(state, true, *i->value, pos, context);
-                        jsonObject->json.value(j);
+                        auto & j = jsonObject->options.structuredAttrs[std::string{key}];
+                        if (auto cached = cachedStringListJSON(state, *i->value, pos)) {
+                            j = cached->tree;
+                            jsonObject->json.raw(cached->text);
+                        } else {
+                            j = printValueAsJSON(state, true, *i->value, pos, context);
+                            jsonObject->json.value(j);
+                            rememberStringListJSON(*i->value, j);
+                        }
                     } else
                         printValueAsJSON(state, true, *i->value, pos, jsonObject->json, context);
 

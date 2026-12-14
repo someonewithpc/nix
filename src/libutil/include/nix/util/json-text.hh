@@ -95,6 +95,24 @@ public:
     void value(const nlohmann::json & j);
 
     /**
+     * Write a value as the text another writer gave for it
+     */
+    void raw(std::string_view text)
+    {
+        separate();
+        out += text;
+        needComma = true;
+    }
+
+    /**
+     * Whether everything written so far was valid UTF-8
+     */
+    bool valid() const
+    {
+        return !invalid;
+    }
+
+    /**
      * Throws what `dump()` would have thrown for the text written so far,
      * if anything.
      */
