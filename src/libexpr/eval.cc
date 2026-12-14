@@ -93,7 +93,18 @@ static const char * makeImmutableString(std::string_view s)
 
 StringData & StringData::alloc(EvalMemory & mem, size_t size)
 {
+    /* Strings hold no pointers, so the collector needn't scan them and
+       the memory needn't be cleared. Callers write every byte and the
+       NUL */
+#if NIX_USE_BOEHMGC
+    if (size > std::numeric_limits<size_t>::max() - sizeof(StringData) - 1)
+        throw std::bad_alloc();
+    void * t = GC_MALLOC_ATOMIC(sizeof(StringData) + size + 1);
+    if (!t)
+        throw std::bad_alloc();
+#else
     void * t = mem.allocBytes<char, sizeof(StringData) + 1>(size);
+#endif
     auto res = new (t) StringData(size);
     return *res;
 }
