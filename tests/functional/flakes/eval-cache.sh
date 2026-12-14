@@ -212,3 +212,69 @@ git -C "$evalDir" checkout -q -b same-commit
 [[ $(nix flake metadata --json "$evalDir" | jq -r .locked.ref) = refs/heads/same-commit ]]
 git -C "$evalDir" checkout -q --detach
 [[ $(nix flake metadata --json "$evalDir" | jq -r .locked.ref) = null ]]
+
+# An eval cache hit reuses a recorded lock when locking showed nothing
+recordDir="$TEST_ROOT/lock-record-flake"
+depDir="$TEST_ROOT/lock-record-dep"
+createGitRepo "$depDir" ""
+cat >"$depDir/flake.nix" <<EOF
+{ outputs = { self }: { value = 1; }; }
+EOF
+git -C "$depDir" add flake.nix
+git -C "$depDir" commit -m "Init"
+
+createGitRepo "$recordDir" ""
+cat >"$recordDir/flake.nix" <<EOF
+{
+  inputs.dep.url = "git+file://$depDir";
+  outputs = { self, dep }: { x = dep.value + 1; };
+}
+EOF
+git -C "$recordDir" add flake.nix
+git -C "$recordDir" commit -m "Init"
+nix flake lock "$recordDir"
+git -C "$recordDir" add flake.lock
+git -C "$recordDir" commit -m "Lock"
+
+[[ $(nix eval "$recordDir#x") = 2 ]]
+[[ $(nix eval "$recordDir#x") = 2 ]]
+nix eval --debug "$recordDir#x" 2>&1 | grepQuiet "using the recorded lock of the flake"
+
+# A dirty edit is another tree and another answer
+sed -i 's/+ 1/+ 2/' "$recordDir/flake.nix"
+[[ $(nix eval "$recordDir#x" 2> /dev/null) = 3 ]]
+[[ $(nix eval "$recordDir#x" 2> /dev/null) = 3 ]]
+git -C "$recordDir" checkout flake.nix
+[[ $(nix eval "$recordDir#x") = 2 ]]
+
+# A lock that warns is not recorded, so the warning shows every time
+sed -i 's|inputs.dep.url = .*|&\n  inputs.dep.inputs.nonexistent.follows = "";|' "$recordDir/flake.nix"
+git -C "$recordDir" commit -a -m "Warn"
+for i in 1 2 3; do
+    nix eval --debug "$recordDir#x" 2> "$TEST_ROOT/record-err" > /dev/null
+    grepQuiet "has an override for a non-existent input 'nonexistent'" "$TEST_ROOT/record-err"
+    grepQuietInverse "using the recorded lock of the flake" "$TEST_ROOT/record-err"
+done
+
+# Flags that change locking bypass the record
+git -C "$recordDir" revert --no-edit HEAD
+nix eval "$recordDir#x" > /dev/null
+nix eval --debug --override-input dep "git+file://$depDir" "$recordDir#x" 2>&1 \
+    | grepQuietInverse "using the recorded lock of the flake"
+
+# A path input is not recorded
+pathDir="$TEST_ROOT/lock-record-path"
+createGitRepo "$pathDir" ""
+cat >"$pathDir/flake.nix" <<EOF
+{
+  inputs.dep.url = "path:$depDir";
+  outputs = { self, dep }: { x = dep.value + 10; };
+}
+EOF
+git -C "$pathDir" add flake.nix
+git -C "$pathDir" commit -m "Init"
+nix flake lock "$pathDir"
+git -C "$pathDir" add flake.lock
+git -C "$pathDir" commit -m "Lock"
+[[ $(_NIX_TEST_BARF_ON_UNCACHEABLE='' nix eval "$pathDir#x") = 11 ]]
+_NIX_TEST_BARF_ON_UNCACHEABLE='' nix eval --debug "$pathDir#x" 2>&1 | grepQuietInverse "using the recorded lock of the flake"

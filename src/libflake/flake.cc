@@ -54,6 +54,10 @@
 #include "nix/util/file-system.hh"
 #include "nix/util/fmt.hh"
 #include "nix/util/hash.hh"
+#include "nix/util/signals.hh"
+#include "nix/fetchers/cache.hh"
+#include "nix/store/globals.hh"
+#include "nix/util/current-process.hh"
 #include "nix/util/logging.hh"
 #include "nix/util/pos-idx.hh"
 #include "nix/util/pos-table.hh"
@@ -1026,27 +1030,30 @@ std::optional<Fingerprint> LockedFlake::getFingerprint(Store & store, const fetc
 
 Flake::~Flake() {}
 
+static Value * loadFlakeOutputs(EvalState & state, const LockedFlake & lockedFlake)
+{
+    /* For testing whether the evaluation cache is
+       complete. */
+    if (getEnv("NIX_ALLOW_EVAL").value_or("1") == "0")
+        throw Error("not everything is cached, but evaluation is not allowed");
+
+    auto vFlake = state.allocValue();
+    callFlake(state, lockedFlake, *vFlake);
+
+    state.forceAttrs(*vFlake, noPos, "while parsing cached flake data");
+
+    auto aOutputs = vFlake->attrs()->get(state.symbols.create("outputs"));
+    assert(aOutputs);
+
+    return aOutputs->value;
+}
+
 ref<eval_cache::EvalCache> openEvalCache(EvalState & state, ref<const LockedFlake> lockedFlake)
 {
     auto fingerprint = state.settings.useEvalCache && state.settings.pureEval
                            ? lockedFlake->getFingerprint(*state.store, state.fetchSettings)
                            : std::nullopt;
-    auto rootLoader = [&state, lockedFlake]() {
-        /* For testing whether the evaluation cache is
-           complete. */
-        if (getEnv("NIX_ALLOW_EVAL").value_or("1") == "0")
-            throw Error("not everything is cached, but evaluation is not allowed");
-
-        auto vFlake = state.allocValue();
-        callFlake(state, *lockedFlake, *vFlake);
-
-        state.forceAttrs(*vFlake, noPos, "while parsing cached flake data");
-
-        auto aOutputs = vFlake->attrs()->get(state.symbols.create("outputs"));
-        assert(aOutputs);
-
-        return aOutputs->value;
-    };
+    auto rootLoader = [&state, lockedFlake]() { return loadFlakeOutputs(state, *lockedFlake); };
 
     if (fingerprint) {
         auto search = state.evalCaches.find(fingerprint.value());
@@ -1059,6 +1066,128 @@ ref<eval_cache::EvalCache> openEvalCache(EvalState & state, ref<const LockedFlak
     } else {
         return make_ref<eval_cache::EvalCache>(std::nullopt, state, rootLoader);
     }
+}
+
+ref<eval_cache::EvalCache> openEvalCache(
+    EvalState & state, const Fingerprint & fingerprint, std::function<ref<const LockedFlake>()> getLockedFlake)
+{
+    auto search = state.evalCaches.find(fingerprint);
+    if (search == state.evalCaches.end()) {
+        auto rootLoader = [&state, getLockedFlake]() { return loadFlakeOutputs(state, *getLockedFlake()); };
+        search = state.evalCaches
+                     .emplace(
+                         fingerprint,
+                         make_ref<eval_cache::EvalCache>(std::optional<Fingerprint>(fingerprint), state, rootLoader))
+                     .first;
+    }
+    return search->second;
+}
+
+/* A clean lockFlake() that wrote and printed nothing is a function of
+   the top-level tree, the lock flags and Nix itself: flake.nix and
+   flake.lock are files of that tree, and every input it reads is locked.
+   The record maps those to the evaluation cache fingerprint, so that an
+   evaluation cache hit needn't lock again */
+std::optional<std::string> lockRecordKey(EvalState & state, const FlakeRef & topRef, const LockFlags & lockFlags)
+{
+    if (!state.settings.useEvalCache || !state.settings.pureEval || !topRef.input.isDirect()
+        || lockFlags.recreateLockFile || lockFlags.referenceLockFilePath || lockFlags.outputLockFilePath
+        || !lockFlags.inputOverrides.empty() || !lockFlags.inputUpdates.empty())
+        return std::nullopt;
+
+    /* A fetch that fails is left to lockFlake(), which reports it with its own trace */
+    auto cached = [&]() -> std::optional<fetchers::InputCache::CachedResult> {
+        try {
+            return state.inputCache->getAccessor(
+                state.fetchSettings, *state.store, topRef.input, fetchers::UseRegistries::No);
+        } catch (Interrupted &) {
+            throw;
+        } catch (Error &) {
+            return std::nullopt;
+        }
+    }();
+    if (!cached)
+        return std::nullopt;
+    auto fingerprint = cached->lockedInput.getFingerprint(*state.store);
+    if (!fingerprint)
+        return std::nullopt;
+
+    static auto self = [] {
+        auto exe = getSelfExe();
+        if (!exe)
+            return std::string("?");
+        auto st = maybeStat(*exe);
+        return fmt("%s:%d:%d", exe->string(), st ? st->st_size : 0, st ? st->st_mtime : 0);
+    }();
+
+    auto lastModified = cached->lockedInput.getLastModified();
+    auto revCount = get(cached->lockedInput.attrs, "revCount");
+    return hashString(
+               HashAlgorithm::SHA256,
+               fmt("lock-record-1;%s;%s;%s;%s;%d;%s;%d%d%d%d%d%d;%s;%s",
+                   *fingerprint,
+                   topRef.subdir,
+                   nixVersion,
+                   self,
+                   lastModified.value_or(-1),
+                   !revCount                                         ? "-"
+                   : std::get_if<fetchers::LazyAttr>(revCount)       ? "lazy"
+                   : cached->lockedInput.getRevCount()                ? std::to_string(*cached->lockedInput.getRevCount())
+                                                                     : "?",
+                   lockFlags.updateLockFile,
+                   lockFlags.writeLockFile,
+                   lockFlags.failOnUnlocked,
+                   lockFlags.allowUnlocked,
+                   lockFlags.commitLockFile,
+                   lockFlags.applyNixConfig,
+                   lockFlags.useRegistries ? (*lockFlags.useRegistries ? "1" : "0") : "-",
+                   cached->extraAttrs.empty() ? "" : fetchers::attrsToJSON(cached->extraAttrs).dump()))
+        .to_string(HashFormat::Base16, false);
+}
+
+static fetchers::Cache::Key lockRecordCacheKey(const std::string & key)
+{
+    return {"flakeLockRecord", {{"key", key}}};
+}
+
+std::optional<Fingerprint> lookupLockRecord(EvalState & state, const std::string & key)
+{
+    auto res = state.fetchSettings.getCache()->lookup(lockRecordCacheKey(key));
+    if (!res)
+        return std::nullopt;
+    auto s = fetchers::maybeGetStrAttr(*res, "fingerprint");
+    if (!s)
+        return std::nullopt;
+    debug("using the recorded lock of the flake");
+    return Hash::parseNonSRIUnprefixed(*s, HashAlgorithm::SHA256);
+}
+
+void recordLock(EvalState & state, const std::string & key, const LockedFlake & lockedFlake, uint64_t shownBefore)
+{
+    if (shownMessages.load() != shownBefore || !lockedFlake.lockFileJSON || !lockedFlake.flake.config.settings.empty()
+        || lockedFlake.lockFile.isUnlocked(state.fetchSettings))
+        return;
+
+    bool pathInput = false;
+    std::set<const Node *> seen;
+    [&](this const auto & visit, const Node & node) -> void {
+        if (!seen.insert(&node).second)
+            return;
+        for (auto & [_, edge] : node.inputs)
+            if (auto child = std::get_if<ref<LockedNode>>(&edge)) {
+                if ((*child)->lockedRef.input.getType() == "path")
+                    pathInput = true;
+                visit(**child);
+            }
+    }(*lockedFlake.lockFile.root);
+    if (pathInput)
+        return;
+
+    auto fingerprint = lockedFlake.getFingerprint(*state.store, state.fetchSettings);
+    if (!fingerprint)
+        return;
+    state.fetchSettings.getCache()->upsert(
+        lockRecordCacheKey(key), {{"fingerprint", fingerprint->to_string(HashFormat::Base16, false)}});
 }
 
 } // namespace flake

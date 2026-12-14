@@ -152,7 +152,37 @@ std::pair<Value *, PosIdx> InstallableFlake::toValue(EvalState & state, AutoCall
 
 std::vector<ref<eval_cache::AttrCursor>> InstallableFlake::getCursors(EvalState & state, AutoCall)
 {
-    auto evalCache = openEvalCache(state, getLockedFlake());
+    auto evalCache = [&]() -> ref<eval_cache::EvalCache> {
+        if (_lockedFlake)
+            return openEvalCache(state, getLockedFlake());
+        auto key = flake::lockRecordKey(state, flakeRef, lockFlags);
+        if (key)
+            if (auto fingerprint = flake::lookupLockRecord(state, *key))
+            {
+                /* state.evalCaches keeps the cache, and with it this
+                   loader, for installables that come later, so it
+                   mustn't refer to this one. Nor may it own the state,
+                   or the cache would never close and commit */
+                auto lockFlagsApplyConfig = lockFlags;
+                lockFlagsApplyConfig.applyNixConfig = true;
+                auto locked = std::make_shared<std::shared_ptr<const flake::LockedFlake>>();
+                return flake::openEvalCache(
+                    state,
+                    *fingerprint,
+                    [st = &state, ref = flakeRef, flags = std::move(lockFlagsApplyConfig), locked]()
+                        -> nix::ref<const flake::LockedFlake> {
+                        if (!*locked)
+                            *locked =
+                                std::make_shared<const flake::LockedFlake>(lockFlake(flakeSettings, *st, ref, flags));
+                        return nix::ref<const flake::LockedFlake>(*locked);
+                    });
+            }
+        auto shownBefore = shownMessages.load();
+        auto lockedFlake = getLockedFlake();
+        if (key)
+            flake::recordLock(state, *key, *lockedFlake, shownBefore);
+        return openEvalCache(state, lockedFlake);
+    }();
 
     auto root = evalCache->getRoot();
 

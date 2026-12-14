@@ -236,6 +236,33 @@ void callFlake(EvalState & state, const LockedFlake & lockedFlake, Value & v);
  */
 ref<eval_cache::EvalCache> openEvalCache(EvalState & state, ref<const LockedFlake> lockedFlake);
 
+/**
+ * Open the evaluation cache with this fingerprint. `getLockedFlake` runs
+ * only if something isn't cached
+ */
+ref<eval_cache::EvalCache> openEvalCache(
+    EvalState & state, const Fingerprint & fingerprint, std::function<ref<const LockedFlake>()> getLockedFlake);
+
+/**
+ * A key for the result of locking `topRef`, or nothing if this lock
+ * might depend on more than the key covers. It fetches `topRef` and
+ * covers its tree, the lock flags and this build of Nix
+ */
+std::optional<std::string> lockRecordKey(EvalState & state, const FlakeRef & topRef, const LockFlags & lockFlags);
+
+/**
+ * The evaluation cache fingerprint that `recordLock()` stored for `key`
+ */
+std::optional<Fingerprint> lookupLockRecord(EvalState & state, const std::string & key);
+
+/**
+ * Remember the evaluation cache fingerprint of `lockedFlake` under `key`,
+ * if locking it showed nothing (no new `shownMessages` since
+ * `shownBefore`), changed nothing in the lock file, needed no unlocked
+ * or path input and set no configuration
+ */
+void recordLock(EvalState & state, const std::string & key, const LockedFlake & lockedFlake, uint64_t shownBefore);
+
 } // namespace flake
 
 /**
