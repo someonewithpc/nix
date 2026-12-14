@@ -380,39 +380,7 @@ public:
     /**
      * Returns the attributes in lexicographically sorted order.
      */
-    std::vector<const Attr *> lexicographicOrder(const SymbolTable & symbols) const
-    {
-        /* Names compare as their first eight bytes, zero-padded, before
-           they compare in full */
-        struct Key
-        {
-            uint64_t prefix;
-            std::string_view name;
-            const Attr * attr;
-        };
-
-        std::vector<Key> keys;
-        keys.reserve(size());
-        for (auto & a : *this) {
-            std::string_view name = symbols[a.name];
-            uint64_t prefix = 0;
-            memcpy(&prefix, name.data(), std::min<size_t>(sizeof prefix, name.size()));
-            if constexpr (std::endian::native == std::endian::little)
-                prefix = std::byteswap(prefix);
-            keys.push_back({prefix, name, &a});
-        }
-        std::ranges::sort(keys, [](const Key & a, const Key & b) {
-            if (a.prefix != b.prefix)
-                return a.prefix < b.prefix;
-            return a.name < b.name;
-        });
-
-        std::vector<const Attr *> res;
-        res.reserve(keys.size());
-        for (auto & k : keys)
-            res.push_back(k.attr);
-        return res;
-    }
+    std::vector<const Attr *> lexicographicOrder(const SymbolTable & symbols) const;
 
     friend class EvalMemory;
 };

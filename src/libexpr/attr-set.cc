@@ -2,6 +2,8 @@
 #include "nix/expr/eval-inline.hh"
 
 #include <algorithm>
+#include <bit>
+#include <cstring>
 #include <vector>
 
 namespace nix {
@@ -251,6 +253,81 @@ Value & Value::mkAttrs(BindingsBuilder & bindings)
 {
     mkAttrs(bindings.finish());
     return *this;
+}
+
+/* The order depends only on the set of names, and derivations and
+   other sets built by the same code repeat theirs, so remember the
+   permutation for each list of symbol ids */
+namespace {
+
+struct LexOrderEntry
+{
+    uint64_t symtab = 0;
+    std::vector<uint32_t> ids;
+    std::vector<uint32_t> perm;
+};
+
+} // namespace
+
+std::vector<const Attr *> Bindings::lexicographicOrder(const SymbolTable & symbols) const
+{
+    std::vector<const Attr *> attrs;
+    attrs.reserve(size());
+    for (auto & a : *this)
+        attrs.push_back(&a);
+
+    uint64_t h = 0xcbf29ce484222325;
+    for (auto a : attrs) {
+        h ^= a->name.getId();
+        h *= 0x100000001b3;
+    }
+    thread_local std::vector<LexOrderEntry> cache(1024);
+    auto & entry = cache[(h ^ (h >> 29)) & 1023];
+    bool hit = entry.symtab == symbols.serial && entry.ids.size() == attrs.size()
+               && std::equal(attrs.begin(), attrs.end(), entry.ids.begin(), [](const Attr * a, uint32_t id) {
+                      return a->name.getId() == id;
+                  });
+
+    if (!hit) {
+        /* Names compare as their first eight bytes, zero-padded, before
+           they compare in full */
+        struct Key
+        {
+            uint64_t prefix;
+            std::string_view name;
+            uint32_t index;
+        };
+
+        std::vector<Key> keys;
+        keys.reserve(attrs.size());
+        for (uint32_t n = 0; n < attrs.size(); ++n) {
+            std::string_view name = symbols[attrs[n]->name];
+            uint64_t prefix = 0;
+            memcpy(&prefix, name.data(), std::min<size_t>(sizeof prefix, name.size()));
+            if constexpr (std::endian::native == std::endian::little)
+                prefix = std::byteswap(prefix);
+            keys.push_back({prefix, name, n});
+        }
+        std::ranges::sort(keys, [](const Key & a, const Key & b) {
+            if (a.prefix != b.prefix)
+                return a.prefix < b.prefix;
+            return a.name < b.name;
+        });
+
+        entry.symtab = symbols.serial;
+        entry.ids.clear();
+        for (auto a : attrs)
+            entry.ids.push_back(a->name.getId());
+        entry.perm.clear();
+        for (auto & k : keys)
+            entry.perm.push_back(k.index);
+    }
+
+    std::vector<const Attr *> res;
+    res.reserve(attrs.size());
+    for (auto n : entry.perm)
+        res.push_back(attrs[n]);
+    return res;
 }
 
 } // namespace nix
